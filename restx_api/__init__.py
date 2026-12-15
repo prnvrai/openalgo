@@ -21,6 +21,7 @@ from .chart_api import api as chart_ns
 from .close_position import api as close_position_ns
 from .depth import api as depth_ns
 from .expiry import api as expiry_ns
+from .expired_history import api as expired_history_ns
 from .funds import api as funds_ns
 from .gtt_orderbook import api as gtt_orderbook_ns
 from .history import api as history_ns
@@ -73,6 +74,7 @@ api.add_namespace(cancel_all_order_ns, path="/cancelallorder")
 api.add_namespace(quotes_ns, path="/quotes")
 api.add_namespace(multiquotes_ns, path="/multiquotes")
 api.add_namespace(history_ns, path="/history")
+api.add_namespace(expired_history_ns, path="/expired-history")
 api.add_namespace(portfolio_ns, path="/portfolio")
 api.add_namespace(sip_ns, path="/sip")
 api.add_namespace(sector_rotation_ns, path="/sectorrotation")

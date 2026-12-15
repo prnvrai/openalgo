@@ -71,6 +71,25 @@ class HistorySchema(Schema):
     # OI is now always included by default for F&O exchanges
 
 
+class ExpiredHistorySchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    # Broker-format expired contract symbol, e.g. NSE:NIFTY25MAR23000CE.
+    # Passed through verbatim: expired contracts are not in master contracts.
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    resolution = fields.Str(
+        required=True,
+        validate=validate.OneOf(
+            ["5S", "1", "2", "3", "5", "10", "15", "20", "30", "45", "60",
+             "120", "180", "240", "1D", "1W"]
+        ),
+    )
+    start_date = fields.Date(required=True, format="%Y-%m-%d")
+    end_date = fields.Date(required=True, format="%Y-%m-%d")
+    include_oi = fields.Bool(required=False, load_default=True)
+    # Options (CE/PE) only; Fyers rejects greeks for futures and MCX has none.
+    include_greeks = fields.Bool(required=False, load_default=False)
+
+
 class DepthSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     symbol = fields.Str(required=True)
