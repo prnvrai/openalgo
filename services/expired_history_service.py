@@ -85,8 +85,14 @@ def get_expired_history(
                 "fyers_status": fyers_status,
             },
         }, 200
+    message = resp.get("message") or f"Fyers returned status {fyers_status!r}"
+    # The Fyers plugin flattens HTTP errors into {"s": "error", "message":
+    # "HTTP error: ... 422 Unprocessable Entity ..."}. Preserve that upstream
+    # 4xx as a deterministic 422 so bulk clients can skip the contract instead
+    # of retrying an unserviceable symbol forever.
+    upstream_422 = "422" in str(message) and "Unprocessable" in str(message)
     return False, {
         "status": "error",
-        "message": resp.get("message") or f"Fyers returned status {fyers_status!r}",
-        "code": resp.get("code"),
-    }, 502
+        "message": message,
+        "code": 422 if upstream_422 else resp.get("code"),
+    }, 422 if upstream_422 else 502
