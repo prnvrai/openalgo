@@ -65,7 +65,11 @@ def get_expired_history(
         return broker_busy_result(e, f"Expired history request for {broker_symbol}")
     except Exception as e:
         logger.exception(f"Error in expired_history for {broker_symbol}: {e}")
-        return False, {"status": "error", "message": str(e)}, 502
+        # Preserve upstream 4xx (e.g. Fyers 422 validation) so clients can
+        # treat deterministic validation failures differently from outages.
+        upstream = getattr(getattr(e, "response", None), "status_code", None)
+        http_code = upstream if isinstance(upstream, int) and 400 <= upstream < 500 else 502
+        return False, {"status": "error", "message": str(e), "code": upstream or http_code}, http_code
 
     fyers_status = resp.get("s")
     if fyers_status in ("ok", "no_data"):
