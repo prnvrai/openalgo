@@ -337,12 +337,13 @@ def get_strategy_chart_data(
                 df_l = pd.DataFrame(resp_l.get("data", []))
                 if not df_l.empty:
                     df_l = _convert_timestamp_to_ist(df_l)
-                    if df_l is not None:
-                        for ts, row in df_l.iterrows():
-                            try:
-                                prices[ts] = float(row["close"])
-                            except (KeyError, TypeError, ValueError):
-                                continue
+                    if df_l is not None and "close" in df_l.columns:
+                        prices = (
+                            pd.to_numeric(df_l["close"], errors="coerce")
+                            .dropna()
+                            .astype(float)
+                            .to_dict()
+                        )
             leg_price_lookup[(symbol, leg_exchange)] = prices
             if not prices:
                 logger.debug(
@@ -357,7 +358,7 @@ def get_strategy_chart_data(
         # timestamps instead, and drop the underlying column from the row.
         series: list[dict] = []
         if df_underlying is not None:
-            ts_source = df_underlying.iterrows()
+            ts_source = zip(df_underlying.index, df_underlying.to_dict("records"))
         else:
             # Intersect timestamps across all legs — the union would produce
             # gaps in the combined series where any one leg was missing.
