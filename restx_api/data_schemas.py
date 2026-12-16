@@ -90,6 +90,20 @@ class ExpiredHistorySchema(Schema):
     include_greeks = fields.Bool(required=False, load_default=False)
 
 
+class ExpiryDatesSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    # Broker-format underlying, e.g. NSE:NIFTY50-INDEX, NSE:SBIN-EQ, MCX:GOLDPETM
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    range_from = fields.Date(required=True, format="%Y-%m-%d")
+    range_to = fields.Date(required=True, format="%Y-%m-%d")
+
+
+class ExpiredContractsSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    expiry_date = fields.Date(required=True, format="%Y-%m-%d")
+
+
 class DepthSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     symbol = fields.Str(required=True)
