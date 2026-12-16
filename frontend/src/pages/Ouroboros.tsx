@@ -1,0 +1,414 @@
+import { useEffect, useState } from 'react'
+import { Compass, Database, FlaskConical, LineChart, ShieldCheck } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  fetchIndexSheet,
+  fetchOptionsCoverage,
+  fetchOverview,
+  queryOptionsBars,
+  runWorkbenchEvaluate,
+  type IndexSheetRow,
+  type OptionsCoverageItem,
+  type OuroborosOverview,
+  type WorkbenchResult,
+} from '@/api/ouroboros'
+
+type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab'
+
+const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
+  { key: 'overview', label: 'Data Lake & Trust', icon: Database },
+  { key: 'index-sheet', label: 'Index Sheet & Regime', icon: LineChart },
+  { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
+  { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
+]
+
+export default function Ouroboros() {
+  const [tab, setTab] = useState<TabKey>('overview')
+  const [overview, setOverview] = useState<OuroborosOverview | null>(null)
+  const [symbol, setSymbol] = useState('NIFTY')
+  const [sheetRows, setSheetRows] = useState<IndexSheetRow[]>([])
+  const [totalDays, setTotalDays] = useState(0)
+  const [hvMax, setHvMax] = useState('1.0')
+  const [rocMin, setRocMin] = useState('0.0')
+  const [horizon, setHorizon] = useState('5')
+  const [numTests, setNumTests] = useState('1')
+  const [wbResult, setWbResult] = useState<WorkbenchResult | null>(null)
+  const [coverage, setCoverage] = useState<OptionsCoverageItem[]>([])
+  const [bars, setBars] = useState<Record<string, unknown>[]>([])
+  const [barsFile, setBarsFile] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    setError(null)
+    if (tab === 'overview' && !overview) {
+      setLoading(true)
+      fetchOverview()
+        .then((d) => active && setOverview(d))
+        .catch((e) => active && setError(String(e)))
+        .finally(() => active && setLoading(false))
+    } else if (tab === 'index-sheet') {
+      setLoading(true)
+      fetchIndexSheet(symbol, 60)
+        .then((d) => {
+          if (!active) return
+          setSheetRows(d.rows)
+          setTotalDays(d.total_days)
+        })
+        .catch((e) => active && setError(String(e)))
+        .finally(() => active && setLoading(false))
+    } else if (tab === 'options-lab' && coverage.length === 0) {
+      setLoading(true)
+      fetchOptionsCoverage()
+        .then((d) => active && setCoverage(d.datasets))
+        .catch((e) => active && setError(String(e)))
+        .finally(() => active && setLoading(false))
+    }
+    return () => {
+      active = false
+    }
+  }, [tab, symbol, overview, coverage.length])
+
+  const handleEvaluate = async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await runWorkbenchEvaluate({
+        symbol,
+        hv_ratio_max: Number(hvMax) || 1.0,
+        roc_min: Number(rocMin) || 0.0,
+        horizon_days: Number(horizon) || 5,
+        num_tests: Number(numTests) || 1,
+      })
+      setWbResult(res)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleQueryBars = async (item: OptionsCoverageItem) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await queryOptionsBars({
+        dataset: item.dataset,
+        exchange: item.exchange,
+        underlying: item.underlying,
+        limit: 50,
+      })
+      setBarsFile(res.file ?? null)
+      setBars(res.rows)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="py-6 space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <Compass className="h-6 w-6 text-primary" />
+            Ouroboros Research Engine
+          </h1>
+          <p className="text-muted-foreground mt-1">
+            Unified Parquet data lake, Index Sheet, validation gates, and 1-min options lab
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-sm text-muted-foreground" htmlFor="ouro-symbol">
+            Index:
+          </label>
+          <select
+            id="ouro-symbol"
+            value={symbol}
+            onChange={(e) => setSymbol(e.target.value)}
+            className="h-9 rounded-md border border-border bg-card px-3 text-sm text-foreground"
+          >
+            <option value="NIFTY">NIFTY</option>
+            <option value="BANKNIFTY">BANKNIFTY</option>
+            <option value="SENSEX">SENSEX</option>
+            <option value="FINNIFTY">FINNIFTY</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+        {TABS.map(({ key, label, icon: Icon }) => (
+          <Button
+            key={key}
+            variant={tab === key ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => setTab(key)}
+            className="gap-2"
+          >
+            <Icon className="h-4 w-4" />
+            {label}
+          </Button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {tab === 'overview' && overview && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Verified Lake</CardTitle>
+              <CardDescription className="truncate">{overview.lake.path}</CardDescription>
+            </CardHeader>
+            <CardContent className="text-sm space-y-1">
+              {Object.entries(overview.lake.parquet_files).map(([seg, count]) => (
+                <div key={seg} className="flex justify-between">
+                  <span className="text-muted-foreground capitalize">{seg}</span>
+                  <span className="font-mono font-medium">{count} files</span>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Track A (P1 / TA6)</CardTitle>
+              <CardDescription>{overview.tracka.parquet_files} parquet files</CardDescription>
+            </CardHeader>
+            <CardContent className="text-sm space-y-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Manifest</span>
+                <span className="font-mono">{overview.tracka.manifest.total}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">OK / No-data</span>
+                <span className="font-mono">
+                  {overview.tracka.manifest.ok} / {overview.tracka.manifest.no_data}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Track A (MCX Isolated)</CardTitle>
+              <CardDescription>
+                {overview.mcx.parquet_files} parquet files (gate: unverified)
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="text-sm space-y-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Manifest</span>
+                <span className="font-mono">{overview.mcx.manifest.total}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">OK / No-data</span>
+                <span className="font-mono">
+                  {overview.mcx.manifest.ok} / {overview.mcx.manifest.no_data}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">BSE Equity Bhavcopy</CardTitle>
+              <CardDescription>2007-01-02 to 2024-07-05</CardDescription>
+            </CardHeader>
+            <CardContent className="text-sm space-y-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Total days</span>
+                <span className="font-mono">{overview.bse_bhavcopy.total}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">OK / Errors</span>
+                <span className="font-mono">
+                  {overview.bse_bhavcopy.ok} / {overview.bse_bhavcopy.errors}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'index-sheet' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              {symbol} Index Sheet ({totalDays} total trading days)
+            </CardTitle>
+            <CardDescription>
+              EOD OHLC, ROC(20), HV20/HV250 volatility ratio, and 20-day range position
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-muted-foreground">
+                  <th className="py-2 pr-3">Date</th>
+                  <th className="py-2 pr-3">Close</th>
+                  <th className="py-2 pr-3">ROC(20)%</th>
+                  <th className="py-2 pr-3">HV20</th>
+                  <th className="py-2 pr-3">HV250</th>
+                  <th className="py-2 pr-3">HV Ratio</th>
+                  <th className="py-2 pr-3">20d Pos%</th>
+                  <th className="py-2">Regime</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sheetRows.map((r) => (
+                  <tr key={r.date} className="border-b border-border/50 font-mono text-xs">
+                    <td className="py-1.5 pr-3">{r.date}</td>
+                    <td className="py-1.5 pr-3">{r.close}</td>
+                    <td className="py-1.5 pr-3">{r.roc_20 ?? '—'}</td>
+                    <td className="py-1.5 pr-3">{r.hv_20 ?? '—'}</td>
+                    <td className="py-1.5 pr-3">{r.hv_250 ?? '—'}</td>
+                    <td className="py-1.5 pr-3">{r.hv_ratio ?? '—'}</td>
+                    <td className="py-1.5 pr-3">{r.range_20_pos ?? '—'}</td>
+                    <td className="py-1.5 font-sans">{r.regime}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'workbench' && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Validation-Gate Pattern Evaluator</CardTitle>
+              <CardDescription>
+                Requires Sample Gate (N &ge; 25), Validation Gate (1/p &ge; 20 &times; tests), and
+                Year Consistency (&ge; 60% positive years).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
+              <div>
+                <label className="text-xs text-muted-foreground">Max HV20/HV250</label>
+                <input
+                  value={hvMax}
+                  onChange={(e) => setHvMax(e.target.value)}
+                  className="mt-1 w-full h-9 rounded-md border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Min ROC(20)%</label>
+                <input
+                  value={rocMin}
+                  onChange={(e) => setRocMin(e.target.value)}
+                  className="mt-1 w-full h-9 rounded-md border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Horizon (days)</label>
+                <input
+                  value={horizon}
+                  onChange={(e) => setHorizon(e.target.value)}
+                  className="mt-1 w-full h-9 rounded-md border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Tests run (Bonferroni)</label>
+                <input
+                  value={numTests}
+                  onChange={(e) => setNumTests(e.target.value)}
+                  className="mt-1 w-full h-9 rounded-md border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <Button onClick={handleEvaluate} disabled={loading}>
+                {loading ? 'Evaluating...' : 'Run Gate Check'}
+              </Button>
+            </CardContent>
+          </Card>
+
+          {wbResult && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center justify-between">
+                  <span>Verdict: {wbResult.verdict}</span>
+                  <span className="font-mono text-sm text-muted-foreground">N = {wbResult.n}</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="text-sm space-y-2">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono">
+                  <div>Mean: {wbResult.mean_return_pct ?? '—'}%</div>
+                  <div>Win rate: {wbResult.win_rate_pct ?? '—'}%</div>
+                  <div>t-stat: {wbResult.t_stat ?? '—'}</div>
+                  <div>Positive yrs: {wbResult.positive_years ?? '—'}</div>
+                </div>
+                {wbResult.reasons && wbResult.reasons.length > 0 && (
+                  <div className="text-xs text-muted-foreground">
+                    Gate notes: {wbResult.reasons.join(' | ')}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {tab === 'options-lab' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {coverage.map((item) => (
+              <Card key={`${item.dataset}-${item.exchange}-${item.underlying}`}>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">
+                    {item.exchange}:{item.underlying} ({item.dataset})
+                  </CardTitle>
+                  <CardDescription>{item.files} parquet files</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button size="sm" variant="outline" onClick={() => handleQueryBars(item)}>
+                    Inspect Latest Bars
+                  </Button>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          {barsFile && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Sample 1-Min Bars: {barsFile}</CardTitle>
+              </CardHeader>
+              <CardContent className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="border-b border-border text-left text-muted-foreground">
+                      <th className="py-1.5 pr-3">Symbol</th>
+                      <th className="py-1.5 pr-3">Date</th>
+                      <th className="py-1.5 pr-3">Close</th>
+                      <th className="py-1.5 pr-3">Vol</th>
+                      <th className="py-1.5">OI</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bars.slice(0, 20).map((b, i) => (
+                      <tr key={i} className="border-b border-border/40">
+                        <td className="py-1 pr-3">{String(b.symbol ?? '')}</td>
+                        <td className="py-1 pr-3">{String(b.trading_date ?? '')}</td>
+                        <td className="py-1 pr-3">{String(b.close ?? '')}</td>
+                        <td className="py-1 pr-3">{String(b.volume ?? '')}</td>
+                        <td className="py-1">{String(b.open_interest ?? '')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

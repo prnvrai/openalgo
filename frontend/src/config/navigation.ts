@@ -8,6 +8,7 @@ import {
   CandlestickChart,
   ClipboardList,
   Code2,
+  Compass,
   Database,
   FileBarChart,
   FileStack,
@@ -53,6 +54,7 @@ export const navItems: NavItem[] = [
   { href: '/strategy', label: 'Strategies', icon: Boxes, collapseBelow: 'xl' },
   { href: '/logs', label: 'Logs', icon: FileBarChart, collapseBelow: 'xl' },
   { href: '/tools', label: 'Tools', icon: Wrench, collapseBelow: 'xl' },
+  { href: '/ouroboros', label: 'Ouroboros', icon: Compass, collapseBelow: 'xl' },
 ]
 
 // Items shown in mobile bottom navigation
