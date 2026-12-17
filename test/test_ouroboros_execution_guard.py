@@ -191,3 +191,41 @@ def test_quant_tearsheet_metrics_and_charts():
     assert len(ts["charts"]["drawdown_curve"]) == 25
     assert len(ts["charts"]["rolling_sharpe_20d"]) == 6
     assert "2026" in ts["charts"]["monthly_heatmap"]
+
+
+def test_ops_digest_and_quant_blueprint(tmp_path, monkeypatch):
+    from flask import Flask
+    import utils.session as sess_mod
+    from blueprints.ouroboros import ouroboros_bp
+    from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
+
+    monkeypatch.setattr(sess_mod, "is_session_valid", lambda: True)
+
+    class _FundsClient:
+        def funds(self):
+            return {"status": "success", "data": {"availablecash": 250000.0}}
+
+    mr = check_morning_readiness(_FundsClient(), min_cash_rs=50000.0)
+    assert mr["status"] == "ALL_GREEN" and mr["checks"]["available_cash_rs"] == 250000.0
+
+    digest = build_eod_leak_digest(
+        trading_date="2026-12-17",
+        trades=[{"gross_pnl": 2000.0, "charges": 150.0, "ref_price": 100.0, "fill_price": 100.5, "qty": 50, "action": "BUY"}],
+        analyzer_net_pnl_rs=1900.0,
+    )
+    assert digest["leak_summary"]["net_pnl_rs"] == 1850.0
+    assert digest["live_vs_analyzer_drift_rs"] == -50.0
+
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    app.add_url_rule("/login", endpoint="auth.login", view_func=lambda: ("login", 200))
+    app.register_blueprint(ouroboros_bp)
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["user"] = "pranav"
+
+    r_ts = client.post("/api/ouroboros/quant/tearsheet", json={"daily_pnls": [100, -50, 200]})
+    assert r_ts.status_code == 200 and r_ts.get_json()["data"]["metrics"]["days"] == 3
+
+    r_opt = client.post("/api/ouroboros/quant/portfolio-optimize", json={"daily_pnl_by_strategy": {"s1": [100, 200, -50]}})
+    assert r_opt.status_code == 200 and "s1" in r_opt.get_json()["data"]["multipliers"]

@@ -3,6 +3,13 @@ from __future__ import annotations
 
 from flask import Blueprint, jsonify, request, session
 
+from services.ouroboros_execution_guard import (
+    SkipFilterTracker,
+    compute_quant_tearsheet,
+    compute_strategy_correlation,
+    optimize_strategy_multipliers,
+)
+from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
 from services.ouroboros_service import (
     evaluate_workbench,
     get_index_sheet,
@@ -82,5 +89,85 @@ def options_lab_query():
         exchange=str(body.get("exchange", "NSE")),
         underlying=str(body.get("underlying", "NIFTY")),
         limit=int(body.get("limit", 100)),
+    )
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/quant/tearsheet", methods=["POST"])
+@check_session_validity
+def quant_tearsheet():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = compute_quant_tearsheet(
+        body.get("daily_pnls") or [],
+        initial_capital_rs=float(body.get("initial_capital_rs", 1_000_000.0)),
+    )
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/quant/portfolio-optimize", methods=["POST"])
+@check_session_validity
+def quant_portfolio_optimize():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    pnls = body.get("daily_pnl_by_strategy") or {}
+    opt = optimize_strategy_multipliers(
+        pnls,
+        max_total_lots=int(body.get("max_total_lots", 10)),
+        max_lots_per_strategy=int(body.get("max_lots_per_strategy", 4)),
+        min_lots_per_strategy=int(body.get("min_lots_per_strategy", 0)),
+        target_daily_vol_rs=(
+            float(body["target_daily_vol_rs"]) if body.get("target_daily_vol_rs") is not None else None
+        ),
+    )
+    return jsonify({"status": "success", "data": opt}), 200
+
+
+@ouroboros_bp.route("/quant/skip-report", methods=["POST"])
+@check_session_validity
+def quant_skip_report():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    tracker = SkipFilterTracker(body.get("log_path"))
+    for rec in body.get("taken", []):
+        tracker.record_taken(**rec)
+    for rec in body.get("skipped", []):
+        tracker.record_skipped(**rec)
+    tdate = body.get("trading_date")
+    data = tracker.daily_report(str(tdate)) if tdate else tracker.historical_stats()
+    return jsonify({"status": "success", "data": data}), 200
+
+
+@ouroboros_bp.route("/ops/morning-readiness", methods=["GET"])
+@check_session_validity
+def ops_morning_readiness():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    res = check_morning_readiness(client=None, notify_telegram=False)
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/ops/eod-digest", methods=["POST"])
+@check_session_validity
+def ops_eod_digest():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = build_eod_leak_digest(
+        trading_date=str(body.get("trading_date", "")),
+        trades=body.get("trades") or [],
+        skip_log_path=body.get("skip_log_path"),
+        analyzer_net_pnl_rs=(
+            float(body["analyzer_net_pnl_rs"]) if body.get("analyzer_net_pnl_rs") is not None else None
+        ),
+        notify_telegram=bool(body.get("notify_telegram", False)),
     )
     return jsonify({"status": "success", "data": res}), 200

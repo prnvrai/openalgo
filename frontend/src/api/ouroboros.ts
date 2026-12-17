@@ -100,3 +100,73 @@ export async function queryOptionsBars(payload: {
   )
   return res.data.data
 }
+
+export interface QuantTearsheetResult {
+  metrics: Record<string, number | null>
+  charts: {
+    equity_curve: { date: string; equity: number; pnl: number }[]
+    drawdown_curve: { date: string; dd_rs: number; dd_pct: number }[]
+    rolling_sharpe_20d: { date: string; sharpe: number }[]
+    monthly_heatmap: Record<string, Record<string, number>>
+  }
+}
+
+export interface PortfolioOptimizeResult {
+  multipliers: Record<string, number>
+  expected_daily_pnl_rs: number
+  portfolio_daily_vol_rs: number
+  portfolio_sharpe: number
+  correlation: {
+    strategies: string[]
+    matrix: Record<string, Record<string, number>>
+    high_overlap_pairs: { a: string; b: string; corr: number }[]
+  }
+}
+
+export interface SkipReportResult {
+  taken_trades: number
+  skipped_trades: number
+  orders_saved: number
+  charges_saved_rs: number
+  taken_net_pnl_rs: number
+  non_skip_pnl_rs: number
+  skip_pnl_saved_rs: number
+  by_reason: Record<string, { skipped: number; orders_saved: number; pnl_saved_rs: number; charges_saved_rs: number }>
+}
+
+export async function runQuantTearsheet(payload: {
+  daily_pnls: Record<string, number> | number[]
+  initial_capital_rs?: number
+}): Promise<QuantTearsheetResult> {
+  const res = await webClient.post<{ status: string; data: QuantTearsheetResult }>(
+    '/api/ouroboros/quant/tearsheet',
+    payload,
+  )
+  return res.data.data
+}
+
+export async function runPortfolioOptimize(payload: {
+  daily_pnl_by_strategy: Record<string, Record<string, number> | number[]>
+  max_total_lots?: number
+  max_lots_per_strategy?: number
+  min_lots_per_strategy?: number
+  target_daily_vol_rs?: number
+}): Promise<PortfolioOptimizeResult> {
+  const res = await webClient.post<{ status: string; data: PortfolioOptimizeResult }>(
+    '/api/ouroboros/quant/portfolio-optimize',
+    payload,
+  )
+  return res.data.data
+}
+
+export async function runSkipReport(payload: {
+  taken?: Record<string, unknown>[]
+  skipped?: Record<string, unknown>[]
+  trading_date?: string
+}): Promise<SkipReportResult> {
+  const res = await webClient.post<{ status: string; data: SkipReportResult }>(
+    '/api/ouroboros/quant/skip-report',
+    payload,
+  )
+  return res.data.data
+}

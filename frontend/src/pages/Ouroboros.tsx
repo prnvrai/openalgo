@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Compass, Database, FlaskConical, LineChart, ShieldCheck } from 'lucide-react'
+import { BarChart3, Compass, Database, FlaskConical, LineChart, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -7,21 +7,49 @@ import {
   fetchOptionsCoverage,
   fetchOverview,
   queryOptionsBars,
+  runPortfolioOptimize,
+  runQuantTearsheet,
+  runSkipReport,
   runWorkbenchEvaluate,
   type IndexSheetRow,
   type OptionsCoverageItem,
   type OuroborosOverview,
+  type PortfolioOptimizeResult,
+  type QuantTearsheetResult,
+  type SkipReportResult,
   type WorkbenchResult,
 } from '@/api/ouroboros'
 
-type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab'
+type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab'
 
 const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'overview', label: 'Data Lake & Trust', icon: Database },
   { key: 'index-sheet', label: 'Index Sheet & Regime', icon: LineChart },
   { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
   { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
+  { key: 'quant-lab', label: 'Portfolio & Quant Lab', icon: BarChart3 },
 ]
+
+function SparkSvg({ values, stroke }: { values: number[]; stroke: string }) {
+  if (values.length < 2) return null
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || 1
+  const w = 360
+  const h = 90
+  const pts = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * w
+      const y = h - ((v - min) / span) * (h - 10) - 5
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-24 overflow-visible">
+      <polyline fill="none" stroke={stroke} strokeWidth="2" points={pts} />
+    </svg>
+  )
+}
 
 export default function Ouroboros() {
   const [tab, setTab] = useState<TabKey>('overview')
@@ -39,6 +67,10 @@ export default function Ouroboros() {
   const [barsFile, setBarsFile] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [maxTotalLots, setMaxTotalLots] = useState('8')
+  const [tearsheet, setTearsheet] = useState<QuantTearsheetResult | null>(null)
+  const [portfolioOpt, setPortfolioOpt] = useState<PortfolioOptimizeResult | null>(null)
+  const [skipReport, setSkipReport] = useState<SkipReportResult | null>(null)
 
   useEffect(() => {
     let active = true
@@ -404,6 +436,138 @@ export default function Ouroboros() {
                     ))}
                   </tbody>
                 </table>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {tab === 'quant-lab' && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Portfolio Optimizer, Skip-Filter Attribution & Quant Tearsheet</CardTitle>
+              <CardDescription>
+                Analyze strategy correlations, optimal lot multipliers, skip vs non-skip PnL saved, and equity/drawdown curves.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-xs text-muted-foreground mb-1">Max Total Lots</label>
+                <input
+                  value={maxTotalLots}
+                  onChange={(e) => setMaxTotalLots(e.target.value)}
+                  className="h-9 w-28 rounded-md border border-border bg-background px-2.5 text-sm"
+                />
+              </div>
+              <Button
+                size="sm"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true)
+                  setError(null)
+                  try {
+                    const samplePnls: Record<string, Record<string, number>> = {
+                      straddle: { '2026-12-01': 1200, '2026-12-02': -400, '2026-12-03': 950, '2026-12-04': 700, '2026-12-05': -250 },
+                      trend_breakout: { '2026-12-01': -200, '2026-12-02': 1400, '2026-12-03': 300, '2026-12-04': -100, '2026-12-05': 1100 },
+                      iron_condor: { '2026-12-01': 650, '2026-12-02': 450, '2026-12-03': -300, '2026-12-04': 550, '2026-12-05': 400 },
+                    }
+                    const [ts, opt, sk] = await Promise.all([
+                      runQuantTearsheet({ daily_pnls: samplePnls.straddle, initial_capital_rs: 500000 }),
+                      runPortfolioOptimize({
+                        daily_pnl_by_strategy: samplePnls,
+                        max_total_lots: Number(maxTotalLots) || 8,
+                        max_lots_per_strategy: 4,
+                      }),
+                      runSkipReport({
+                        taken: [{ trading_date: '2026-12-17', strategy: 'straddle', symbol: 'NIFTY', net_pnl_rs: 1200, charges_rs: 90 }],
+                        skipped: [
+                          { trading_date: '2026-12-17', strategy: 'straddle', symbol: 'NIFTY', skip_reason: 'wide_spread', hypothetical_net_pnl_rs: -950, est_charges_rs: 85, orders_saved: 2 },
+                          { trading_date: '2026-12-17', strategy: 'straddle', symbol: 'NIFTY', skip_reason: 'regime_chop', hypothetical_net_pnl_rs: -350, est_charges_rs: 85, orders_saved: 2 },
+                        ],
+                      }),
+                    ])
+                    setTearsheet(ts)
+                    setPortfolioOpt(opt)
+                    setSkipReport(sk)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setLoading(false)
+                  }
+                }}
+              >
+                Run Portfolio & Quant Analysis
+              </Button>
+            </CardContent>
+          </Card>
+
+          {tearsheet && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">Equity Curve</CardTitle>
+                  <CardDescription>
+                    Sharpe: {String(tearsheet.metrics.sharpe ?? '—')} | Sortino: {String(tearsheet.metrics.sortino ?? '—')} | Max DD: Rs {String(tearsheet.metrics.max_drawdown_rs ?? '—')}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <SparkSvg values={tearsheet.charts.equity_curve.map((p) => p.equity)} stroke="#22c55e" />
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">Drawdown Curve (%)</CardTitle>
+                  <CardDescription>
+                    Calmar: {String(tearsheet.metrics.calmar ?? '—')} | Omega: {String(tearsheet.metrics.omega_ratio ?? '—')} | Ulcer: {String(tearsheet.metrics.ulcer_index ?? '—')}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <SparkSvg values={tearsheet.charts.drawdown_curve.map((p) => p.dd_pct)} stroke="#ef4444" />
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {portfolioOpt && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Recommended Lot Multipliers & Correlation</CardTitle>
+                <CardDescription>
+                  Portfolio Sharpe: {portfolioOpt.portfolio_sharpe} | Expected Daily PnL: Rs {portfolioOpt.expected_daily_pnl_rs} | Daily Vol: Rs {portfolioOpt.portfolio_daily_vol_rs}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs font-mono">
+                <div className="flex flex-wrap gap-3">
+                  {Object.entries(portfolioOpt.multipliers).map(([k, v]) => (
+                    <div key={k} className="rounded border border-border px-3 py-1.5">
+                      {k}: <span className="font-semibold text-foreground">{v} lots</span>
+                    </div>
+                  ))}
+                </div>
+                {portfolioOpt.correlation.high_overlap_pairs.length > 0 && (
+                  <div className="text-amber-500">
+                    High overlap pairs: {portfolioOpt.correlation.high_overlap_pairs.map((p) => `${p.a} vs ${p.b} (${p.corr})`).join(', ')}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {skipReport && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Skip vs Non-Skip Attribution</CardTitle>
+                <CardDescription>
+                  Taken Net: Rs {skipReport.taken_net_pnl_rs} | Without Skips: Rs {skipReport.non_skip_pnl_rs} | Skip PnL Saved: Rs {skipReport.skip_pnl_saved_rs} ({skipReport.orders_saved} orders saved, Rs {skipReport.charges_saved_rs} charges saved)
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="text-xs font-mono space-y-1">
+                {Object.entries(skipReport.by_reason).map(([reason, stats]) => (
+                  <div key={reason}>
+                    {reason}: skipped={stats.skipped}, orders_saved={stats.orders_saved}, pnl_saved=Rs {stats.pnl_saved_rs}
+                  </div>
+                ))}
               </CardContent>
             </Card>
           )}
