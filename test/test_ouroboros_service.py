@@ -109,3 +109,28 @@ def test_ouroboros_route_requires_session():
     client = app.test_client()
     resp = client.get("/api/ouroboros/overview")
     assert resp.status_code in (401, 302)
+
+
+def test_query_parquet_bars_index_and_tracka(tmp_path, monkeypatch):
+    from services.ouroboros_service import query_parquet_bars
+    from services.agent.tools.backtest import BacktestToolkit
+
+    _setup_synthetic_lake(tmp_path, monkeypatch)
+
+    # 1. Index daily bars from OuroborosData
+    idx_bars = query_parquet_bars("NIFTY", "NSE_INDEX", "D", "2023-01-01", "2024-12-31")
+    assert idx_bars is not None and len(idx_bars) == 400
+    assert list(idx_bars.columns) == ["timestamp", "open", "high", "low", "close", "volume"]
+
+    # 2. Track A 1-min option bars via NFO->NSE mapping
+    opt_bars = query_parquet_bars("NIFTY25JAN22000CE", "NFO", "1m", "2025-01-19", "2025-01-21")
+    assert opt_bars is not None and len(opt_bars) == 1
+    assert float(opt_bars["close"].iloc[0]) == 102.0
+
+    # 3. BacktestToolkit._candles(..., "parquet")
+    from types import SimpleNamespace
+
+    tk = BacktestToolkit(context=SimpleNamespace(api_key="test-key", user_id="u1"))
+    frame, problem = tk._candles(("NIFTY25JAN22000CE", "NFO", "1m"), "2025-01-19", "2025-01-21", "parquet")
+    assert problem == ""
+    assert frame is not None and len(frame) == 1

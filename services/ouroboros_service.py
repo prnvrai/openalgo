@@ -302,3 +302,180 @@ def query_options_lab(
 
     rows = df.where(pd.notna(df), None).to_dict("records")
     return {"file": files[-1].name, "rows": rows}
+
+
+_INTERVAL_TO_RULE = {
+    "1m": None,
+    "1": None,
+    "3m": "3min",
+    "5m": "5min",
+    "10m": "10min",
+    "15m": "15min",
+    "30m": "30min",
+    "60m": "60min",
+    "1h": "60min",
+    "D": "1D",
+}
+
+
+def _to_epoch_sec(dt_values) -> np.ndarray:
+    idx = pd.DatetimeIndex(dt_values)
+    if idx.tz is None:
+        idx = idx.tz_localize("Asia/Kolkata")
+    return idx.tz_convert("UTC").as_unit("s").asi8
+
+
+def _resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
+    rule = _INTERVAL_TO_RULE.get(interval)
+    if rule is None or df.empty:
+        return df
+    idx = pd.to_datetime(df["timestamp"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
+    work = df.assign(_dt=idx).set_index("_dt")
+    agg = (
+        work.resample(rule)
+        .agg(
+            {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+        )
+        .dropna(subset=["open", "high", "low", "close"])
+    )
+    if agg.empty:
+        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+    ts = _to_epoch_sec(agg.index)
+    return pd.DataFrame(
+        {
+            "timestamp": ts,
+            "open": agg["open"].to_numpy(dtype=float),
+            "high": agg["high"].to_numpy(dtype=float),
+            "low": agg["low"].to_numpy(dtype=float),
+            "close": agg["close"].to_numpy(dtype=float),
+            "volume": agg["volume"].to_numpy(dtype=float),
+        }
+    )
+
+
+def query_parquet_bars(
+    symbol: str, exchange: str, interval: str, start_date: str, end_date: str
+) -> pd.DataFrame | None:
+    """Return OHLCV bars (timestamp epoch-sec, open, high, low, close, volume) from local Parquet lake.
+
+    Checks OuroborosData (index/cash daily) and Track A (NSE/BSE 1-min F&O, resampled as needed).
+    MCX (data_mcx) is excluded until independently verified.
+    """
+    sym = str(symbol or "").strip().upper()
+    exch = str(exchange or "").strip().upper()
+    iv = str(interval or "D").strip()
+    if not sym or iv not in _INTERVAL_TO_RULE:
+        return None
+
+    p = _paths()
+    con = duckdb.connect(":memory:")
+    try:
+        # 1. Daily bars from OuroborosData normalized lake (index or cash)
+        if iv == "D":
+            if exch in ("NSE_INDEX", "BSE_INDEX", "NSE", "BSE"):
+                idx_df = _load_index_df(sym)
+                if not idx_df.empty:
+                    mask = (idx_df["dt"].astype(str) >= start_date) & (idx_df["dt"].astype(str) <= end_date)
+                    sub = idx_df.loc[mask]
+                    if not sub.empty:
+                        ts = _to_epoch_sec(sub["dt"])
+                        return pd.DataFrame(
+                            {
+                                "timestamp": ts,
+                                "open": sub["open"].to_numpy(dtype=float),
+                                "high": sub["high"].to_numpy(dtype=float),
+                                "low": sub["low"].to_numpy(dtype=float),
+                                "close": sub["close"].to_numpy(dtype=float),
+                                "volume": np.zeros(len(sub), dtype=float),
+                            }
+                        )
+            exch_cash = "NSE" if exch in ("NSE", "NFO", "NSE_INDEX") else "BSE" if exch in ("BSE", "BFO", "BSE_INDEX") else exch
+            cand = p["lake"] / "cash" / exch_cash / f"{sym}.parquet"
+            if cand.exists():
+                df = con.execute(
+                    f"""
+                    SELECT CAST(trading_date AS VARCHAR) AS trading_date,
+                           CAST(open AS DOUBLE) AS open,
+                           CAST(high AS DOUBLE) AS high,
+                           CAST(low AS DOUBLE) AS low,
+                           CAST(close AS DOUBLE) AS close,
+                           CAST(coalesce(volume, 0.0) AS DOUBLE) AS volume
+                    FROM read_parquet('{cand.as_posix()}')
+                    WHERE CAST(trading_date AS VARCHAR) >= ?
+                      AND CAST(trading_date AS VARCHAR) <= ?
+                    ORDER BY trading_date ASC
+                    """,
+                    [start_date, end_date],
+                ).df()
+                if not df.empty:
+                    ts = _to_epoch_sec(df["trading_date"])
+                    return pd.DataFrame(
+                        {
+                            "timestamp": ts,
+                            "open": df["open"].to_numpy(dtype=float),
+                            "high": df["high"].to_numpy(dtype=float),
+                            "low": df["low"].to_numpy(dtype=float),
+                            "close": df["close"].to_numpy(dtype=float),
+                            "volume": df["volume"].to_numpy(dtype=float),
+                        }
+                    )
+
+        # 2. Intraday (or resampled) F&O bars from Track A (NSE/BSE only)
+        exch_map = {"NFO": "NSE", "NSE": "NSE", "BFO": "BSE", "BSE": "BSE"}
+        ta_exch = exch_map.get(exch)
+        if not ta_exch:
+            return None
+        ex_dir = p["tracka"] / ta_exch
+        if not ex_dir.exists():
+            return None
+        raw_sym = sym.split(":", 1)[-1]
+        # Match longest underlying directory prefix (e.g. BANKNIFTY before NIFTY)
+        underlyings = sorted(
+            (d.name for d in ex_dir.iterdir() if d.is_dir() and raw_sym.startswith(d.name.upper())),
+            key=len,
+            reverse=True,
+        )
+        if not underlyings:
+            return None
+        u_dir = ex_dir / underlyings[0]
+        if not any(u_dir.glob("*.parquet")):
+            return None
+        glob_path = (u_dir / "*.parquet").as_posix()
+        full_sym = f"{ta_exch}:{raw_sym}"
+        df = con.execute(
+            f"""
+            SELECT (ts_epoch_ms // 1000) AS timestamp,
+                   CAST(open AS DOUBLE) AS open,
+                   CAST(high AS DOUBLE) AS high,
+                   CAST(low AS DOUBLE) AS low,
+                   CAST(close AS DOUBLE) AS close,
+                   CAST(coalesce(volume, 0.0) AS DOUBLE) AS volume
+            FROM read_parquet('{glob_path}', union_by_name=true)
+            WHERE (upper(symbol) = ? OR upper(symbol) = ?)
+              AND CAST(trading_date AS VARCHAR) >= ?
+              AND CAST(trading_date AS VARCHAR) <= ?
+            ORDER BY ts_epoch_ms ASC
+            """,
+            [raw_sym, full_sym, start_date, end_date],
+        ).df()
+        if df.empty:
+            return None
+        out = pd.DataFrame(
+            {
+                "timestamp": df["timestamp"].to_numpy(dtype="int64"),
+                "open": df["open"].to_numpy(dtype=float),
+                "high": df["high"].to_numpy(dtype=float),
+                "low": df["low"].to_numpy(dtype=float),
+                "close": df["close"].to_numpy(dtype=float),
+                "volume": df["volume"].to_numpy(dtype=float),
+            }
+        )
+        return _resample_ohlcv(out, iv)
+    finally:
+        con.close()
