@@ -6,6 +6,7 @@ from services.ouroboros_execution_guard import (
     SkipFilterTracker,
     check_spread_guard,
     compute_pnl_leak_summary,
+    compute_quant_tearsheet,
     compute_strategy_correlation,
     execute_hedged_legs,
     optimize_strategy_multipliers,
@@ -177,3 +178,16 @@ def test_portfolio_correlation_and_multiplier_optimizer():
     assert sum(opt["multipliers"].values()) <= 6
     assert opt["multipliers"]["trend_breakout"] >= 1
     assert opt["portfolio_sharpe"] > 0
+
+
+def test_quant_tearsheet_metrics_and_charts():
+    pnls = {f"2026-01-{d:02d}": (500.0 if d % 3 else -250.0) for d in range(1, 26)}
+    ts = compute_quant_tearsheet(pnls, initial_capital_rs=100_000.0)
+    m = ts["metrics"]
+    assert m["days"] == 25
+    assert m["sharpe"] > 0 and m["sortino"] > 0 and m["omega_ratio"] > 1.0
+    assert m["max_drawdown_rs"] <= -250.0
+    assert len(ts["charts"]["equity_curve"]) == 25
+    assert len(ts["charts"]["drawdown_curve"]) == 25
+    assert len(ts["charts"]["rolling_sharpe_20d"]) == 6
+    assert "2026" in ts["charts"]["monthly_heatmap"]

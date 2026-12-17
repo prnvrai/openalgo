@@ -568,3 +568,127 @@ def optimize_strategy_multipliers(
         "portfolio_sharpe": round(sharpe, 2),
         "correlation": corr_info,
     }
+
+
+def compute_quant_tearsheet(
+    daily_pnls: dict[str, float] | list[float],
+    *,
+    initial_capital_rs: float = 1_000_000.0,
+) -> dict[str, Any]:
+    """Compute quant metrics (Sharpe, Sortino, Calmar, Omega, VaR/CVaR, Ulcer) and chart series."""
+    if isinstance(daily_pnls, dict):
+        items = sorted((str(k), float(v)) for k, v in daily_pnls.items())
+    else:
+        items = [(f"D{i + 1}", float(v)) for i, v in enumerate(daily_pnls)]
+
+    if not items:
+        return {"metrics": {}, "charts": {"equity_curve": [], "drawdown_curve": [], "rolling_sharpe_20d": [], "monthly_heatmap": {}}}
+
+    dates = [d for d, _ in items]
+    pnls = np.array([v for _, v in items], dtype=float)
+    cap = float(initial_capital_rs)
+    equity = cap + np.cumsum(pnls)
+    peaks = np.maximum.accumulate(np.insert(equity, 0, cap))[1:]
+    dd_rs = equity - peaks
+    dd_pct = np.where(peaks > 0, (dd_rs / peaks) * 100.0, 0.0)
+
+    rets = pnls / np.maximum(np.insert(equity[:-1], 0, cap), 1.0)
+    mean_r = float(np.mean(rets))
+    std_r = float(np.std(rets, ddof=1)) if len(rets) > 1 else 0.0
+    down_r = rets[rets < 0]
+    down_std = float(np.sqrt(np.mean(down_r ** 2))) if len(down_r) > 0 else 0.0
+
+    sharpe = (mean_r / std_r * math.sqrt(252.0)) if std_r > 0 else 0.0
+    sortino = (mean_r / down_std * math.sqrt(252.0)) if down_std > 0 else 0.0
+
+    total_ret_rs = float(np.sum(pnls))
+    years = max(len(pnls) / 252.0, 1.0 / 252.0)
+    end_eq = float(equity[-1])
+    cagr_pct = (((end_eq / cap) ** (1.0 / years) - 1.0) * 100.0) if (cap > 0 and end_eq > 0) else -100.0
+    max_dd_rs = float(np.min(dd_rs))
+    max_dd_pct = float(np.min(dd_pct))
+    calmar = (cagr_pct / abs(max_dd_pct)) if max_dd_pct < 0 else 0.0
+
+    gains = float(np.sum(pnls[pnls > 0]))
+    losses = float(abs(np.sum(pnls[pnls < 0])))
+    omega = (gains / losses) if losses > 0 else (float("inf") if gains > 0 else 0.0)
+    profit_factor = omega
+
+    wins = pnls[pnls > 0]
+    losers = pnls[pnls < 0]
+    win_rate = (len(wins) / len(pnls)) * 100.0
+    avg_win = float(np.mean(wins)) if len(wins) else 0.0
+    avg_loss = float(abs(np.mean(losers))) if len(losers) else 0.0
+    payoff = (avg_win / avg_loss) if avg_loss > 0 else 0.0
+    expectancy = float(np.mean(pnls))
+
+    p95 = float(np.percentile(pnls, 95))
+    p05 = float(np.percentile(pnls, 5))
+    tail_ratio = (p95 / abs(p05)) if p05 < 0 else 0.0
+    var_95 = p05
+    tail_vals = pnls[pnls <= p05]
+    cvar_95 = float(np.mean(tail_vals)) if len(tail_vals) else p05
+    ulcer_index = float(np.sqrt(np.mean(dd_pct ** 2)))
+
+    # Longest drawdown duration in days/bars
+    longest_dd, cur_dd = 0, 0
+    for d in dd_rs:
+        if d < 0:
+            cur_dd += 1
+            longest_dd = max(longest_dd, cur_dd)
+        else:
+            cur_dd = 0
+
+    # Chart series
+    equity_curve = [
+        {"date": dates[i], "equity": round(float(equity[i]), 2), "pnl": round(float(pnls[i]), 2)}
+        for i in range(len(dates))
+    ]
+    drawdown_curve = [
+        {"date": dates[i], "dd_rs": round(float(dd_rs[i]), 2), "dd_pct": round(float(dd_pct[i]), 3)}
+        for i in range(len(dates))
+    ]
+    rolling_sharpe = []
+    for i in range(19, len(rets)):
+        w = rets[i - 19 : i + 1]
+        ws = float(np.std(w, ddof=1))
+        rs = (float(np.mean(w)) / ws * math.sqrt(252.0)) if ws > 0 else 0.0
+        rolling_sharpe.append({"date": dates[i], "sharpe": round(rs, 2)})
+
+    monthly_heatmap: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for d, v in items:
+        if len(d) >= 7 and d[4] == "-":
+            monthly_heatmap[d[:4]][d[5:7]] += v
+    heatmap_clean = {
+        yr: {mo: round(val, 2) for mo, val in mos.items()}
+        for yr, mos in monthly_heatmap.items()
+    }
+
+    return {
+        "metrics": {
+            "days": len(pnls),
+            "total_return_rs": round(total_ret_rs, 2),
+            "cagr_pct": round(cagr_pct, 2),
+            "sharpe": round(sharpe, 2),
+            "sortino": round(sortino, 2),
+            "calmar": round(calmar, 2),
+            "omega_ratio": round(omega, 2) if math.isfinite(omega) else None,
+            "profit_factor": round(profit_factor, 2) if math.isfinite(profit_factor) else None,
+            "win_rate_pct": round(win_rate, 1),
+            "payoff_ratio": round(payoff, 2),
+            "expectancy_rs": round(expectancy, 2),
+            "max_drawdown_rs": round(max_dd_rs, 2),
+            "max_drawdown_pct": round(max_dd_pct, 2),
+            "longest_dd_days": longest_dd,
+            "ulcer_index": round(ulcer_index, 3),
+            "tail_ratio": round(tail_ratio, 2),
+            "var_95_rs": round(var_95, 2),
+            "cvar_95_rs": round(cvar_95, 2),
+        },
+        "charts": {
+            "equity_curve": equity_curve,
+            "drawdown_curve": drawdown_curve,
+            "rolling_sharpe_20d": rolling_sharpe,
+            "monthly_heatmap": heatmap_clean,
+        },
+    }
