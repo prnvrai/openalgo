@@ -229,3 +229,14 @@ def test_ops_digest_and_quant_blueprint(tmp_path, monkeypatch):
 
     r_opt = client.post("/api/ouroboros/quant/portfolio-optimize", json={"daily_pnl_by_strategy": {"s1": [100, 200, -50]}})
     assert r_opt.status_code == 200 and "s1" in r_opt.get_json()["data"]["multipliers"]
+
+    ops_dir = tmp_path / "ops"
+    ops_dir.mkdir()
+    (ops_dir / "strategy_daily_pnl.jsonl").write_text(
+        '{"trading_date": "2026-12-17", "strategy": "s1", "net_pnl_rs": 1200.0}\n',
+        encoding="utf-8",
+    )
+    from services.ouroboros_ops_digest import load_live_quant_summary
+    live_sum = load_live_quant_summary(ops_dir)
+    assert live_sum["has_live_data"] is True
+    assert live_sum["tearsheet"]["metrics"]["total_return_rs"] == 1200.0

@@ -9,7 +9,11 @@ from services.ouroboros_execution_guard import (
     compute_strategy_correlation,
     optimize_strategy_multipliers,
 )
-from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
+from services.ouroboros_ops_digest import (
+    build_eod_leak_digest,
+    check_morning_readiness,
+    load_live_quant_summary,
+)
 from services.ouroboros_service import (
     evaluate_workbench,
     get_index_sheet,
@@ -171,3 +175,12 @@ def ops_eod_digest():
         notify_telegram=bool(body.get("notify_telegram", False)),
     )
     return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/quant/live-summary", methods=["GET"])
+@check_session_validity
+def quant_live_summary():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    return jsonify({"status": "success", "data": load_live_quant_summary()}), 200

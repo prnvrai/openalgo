@@ -1,8 +1,11 @@
 """Morning readiness check and EOD PnL-leak digest for autonomous OpenAlgo ops."""
 from __future__ import annotations
 
+import json
 import os
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -10,6 +13,8 @@ import requests
 from services.ouroboros_execution_guard import (
     SkipFilterTracker,
     compute_pnl_leak_summary,
+    compute_quant_tearsheet,
+    optimize_strategy_multipliers,
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -106,4 +111,41 @@ def build_eod_leak_digest(
         "live_vs_analyzer_drift_rs": drift_rs,
         "summary": summary,
         "telegram": tg,
+    }
+
+
+def load_live_quant_summary(ops_dir: str | Path | None = None) -> dict[str, Any]:
+    """Read real ops JSONL logs (strategy_daily_pnl.jsonl, skip_shadow.jsonl) for Quant Lab UI."""
+    base = Path(ops_dir) if ops_dir else Path(os.getenv("OUROBOROS_OPS_DIR", str(Path(__file__).resolve().parent.parent / "ops")))
+    pnl_path = base / "strategy_daily_pnl.jsonl"
+    skip_path = base / "skip_shadow.jsonl"
+
+    by_strat: dict[str, dict[str, float]] = defaultdict(dict)
+    total_by_date: dict[str, float] = defaultdict(float)
+    if pnl_path.exists():
+        for line in pnl_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            dt = str(rec.get("trading_date") or "")
+            strat = str(rec.get("strategy") or "")
+            pnl = float(rec.get("net_pnl_rs") or 0.0)
+            if dt and strat:
+                by_strat[strat][dt] = by_strat[strat].get(dt, 0.0) + pnl
+                total_by_date[dt] += pnl
+
+    has_live_data = len(total_by_date) > 0
+    tearsheet = compute_quant_tearsheet(dict(total_by_date)) if has_live_data else None
+    portfolio_opt = optimize_strategy_multipliers(dict(by_strat)) if len(by_strat) > 0 else None
+    skip_stats = SkipFilterTracker(skip_path).historical_stats() if skip_path.exists() else None
+    return {
+        "has_live_data": has_live_data,
+        "ops_dir": str(base),
+        "tearsheet": tearsheet,
+        "portfolio_opt": portfolio_opt,
+        "skip_stats": skip_stats,
     }

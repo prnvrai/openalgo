@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   fetchIndexSheet,
+  fetchLiveQuantSummary,
   fetchOptionsCoverage,
   fetchOverview,
   queryOptionsBars,
@@ -95,6 +96,17 @@ export default function Ouroboros() {
       setLoading(true)
       fetchOptionsCoverage()
         .then((d) => active && setCoverage(d.datasets))
+        .catch((e) => active && setError(String(e)))
+        .finally(() => active && setLoading(false))
+    } else if (tab === 'quant-lab' && !tearsheet && !portfolioOpt) {
+      setLoading(true)
+      fetchLiveQuantSummary()
+        .then((d) => {
+          if (!active) return
+          if (d.tearsheet) setTearsheet(d.tearsheet)
+          if (d.portfolio_opt) setPortfolioOpt(d.portfolio_opt)
+          if (d.skip_stats) setSkipReport(d.skip_stats)
+        })
         .catch((e) => active && setError(String(e)))
         .finally(() => active && setLoading(false))
     }
