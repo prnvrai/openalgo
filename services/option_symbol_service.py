@@ -718,6 +718,30 @@ def find_atm_strike_from_actual(ltp: float, available_strikes: list) -> float | 
     return atm_strike
 
 
+def find_atm_strikes_from_actual(closes, available_strikes: list) -> list[float | None]:
+    """Vectorized ATM strike lookup matching ``find_atm_strike_from_actual``."""
+    import numpy as np
+
+    n = len(closes)
+    if n == 0:
+        return []
+    if not available_strikes:
+        logger.warning("No available strikes to find ATM")
+        return [None] * n
+
+    strikes = np.sort(np.asarray(available_strikes, dtype=float))
+    vals = np.asarray(closes, dtype=float)
+    finite = np.isfinite(vals)
+    idx = np.searchsorted(strikes, np.where(finite, vals, strikes[0]))
+    left = np.clip(idx - 1, 0, len(strikes) - 1)
+    right = np.clip(idx, 0, len(strikes) - 1)
+    choose_left = np.abs(vals - strikes[left]) <= np.abs(strikes[right] - vals)
+    best = strikes[np.where(choose_left, left, right)]
+    if bool(np.all(finite)):
+        return best.tolist()
+    return [float(b) if ok else None for b, ok in zip(best, finite)]
+
+
 def calculate_offset_strike_from_actual(
     atm_strike: float, offset: str, option_type: str, available_strikes: list
 ) -> float | None:

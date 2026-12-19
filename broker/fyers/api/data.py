@@ -604,6 +604,90 @@ class BrokerData:
             logger.exception(error_msg)
             raise Exception(f"{error_msg}: {e}")
 
+    def get_expired_history(
+        self,
+        br_symbol: str,
+        resolution: str,
+        start_date: str,
+        end_date: str,
+        include_oi: bool = True,
+        include_greeks: bool = False,
+    ) -> dict:
+        """
+        Fetch candles for one EXPIRED F&O contract via Fyers'
+        /data/history/fno/expired/historical-data endpoint.
+
+        Unlike get_history (active contracts), this returns the raw Fyers
+        response dict: `columns` + `candles` (+ OI and, for options requested
+        with include_greeks, IV/delta/gamma/theta/vega appended). Callers must
+        map candle values by the response `columns` names, never by fixed
+        positions beyond the stable first six. include_greeks is options-only:
+        Fyers rejects it for futures, and MCX contracts have no Greeks.
+        Transport/HTTP errors raise; `s == "no_data"` is returned as-is so
+        callers can treat it as a valid empty result.
+        """
+        encoded_symbol = urllib.parse.quote(br_symbol)
+        endpoint = (
+            f"/data/history/fno/expired/historical-data?"
+            f"symbol={encoded_symbol}&"
+            f"resolution={resolution}&"
+            f"date_format=1&"
+            f"range_from={start_date}&"
+            f"range_to={end_date}"
+        )
+        if include_oi:
+            endpoint += "&include_oi=1"
+        if include_greeks:
+            endpoint += "&include_greeks=1"
+        logger.debug(f"Making expired-history request to Fyers API: {endpoint}")
+        response = get_api_response(endpoint, self.auth_token)
+        if not isinstance(response, dict) or "s" not in response:
+            raise Exception(f"Fyers expired-history malformed response for {br_symbol}")
+        return response
+
+    def get_expiry_dates(
+        self,
+        br_symbol: str,
+        range_from: str,
+        range_to: str,
+        date_format: int = 1,
+    ) -> dict:
+        """Expired F&O expiry dates for an underlying (max 366 days per call).
+
+        GET /data/history/fno/expired/expiry-dates — endpoint and response
+        shape verified against the official Fyers v3 docs on 2026-12-16.
+        Futures and options expiries are returned separately under
+        data.expiry_dates. Availability: NSE 2018-10-10, BSE 2023-08-07,
+        MCX 2018-10-11.
+        """
+        endpoint = (
+            "/data/history/fno/expired/expiry-dates?"
+            f"symbol={urllib.parse.quote(br_symbol)}&"
+            f"range_from={range_from}&range_to={range_to}&"
+            f"date_format={int(date_format)}"
+        )
+        response = get_api_response(endpoint, self.auth_token)
+        if not isinstance(response, dict) or "s" not in response:
+            raise Exception(f"Fyers expiry-dates malformed response for {br_symbol}")
+        return response
+
+    def get_expired_contracts(self, br_symbol: str, expiry_date: str) -> dict:
+        """Exact expired contract symbols for one underlying and expiry.
+
+        GET /data/history/fno/expired/underlying-symbols — endpoint verified
+        via the official Fyers SDK constant HistoryUnderlyingSymbolsURL on
+        2026-12-16. Symbols are returned under data.contracts.futures and
+        data.contracts.options; copy them verbatim into get_expired_history.
+        """
+        endpoint = (
+            "/data/history/fno/expired/underlying-symbols?"
+            f"symbol={urllib.parse.quote(br_symbol)}&expiry_date={expiry_date}"
+        )
+        response = get_api_response(endpoint, self.auth_token)
+        if not isinstance(response, dict) or "s" not in response:
+            raise Exception(f"Fyers expired-contracts malformed response for {br_symbol}")
+        return response
+
     def get_option_chain(
         self, symbol: str, strikecount: int, timestamp: str | None = None
     ) -> dict:

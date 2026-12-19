@@ -58,7 +58,7 @@ WARM_UP_BARS = 600
 DAILY_WARM_UP_DAYS = 800
 SESSION_MINUTES = 375
 BSE_INDICES = frozenset({"SENSEX", "BANKEX", "SENSEX50"})
-SOURCES = (("db", "Historify"), ("api", "the broker"))
+SOURCES = (("db", "Historify"), ("parquet", "the local Parquet lake"), ("api", "the broker"))
 PRICES = ("open", "high", "low", "close")
 
 TRIES = (
@@ -239,6 +239,13 @@ class BacktestToolkit(OpenAlgoToolkit):
     ) -> tuple[pd.DataFrame | None, str]:
         """An instrument's bars from one source, or None and why not."""
         symbol, exchange, interval = instrument
+        if source == "parquet":
+            from services.ouroboros_service import query_parquet_bars
+
+            frame = query_parquet_bars(symbol, exchange, interval, start, end)
+            if frame is None or frame.empty:
+                return None, ""
+            return frame, ""
         try:
             response = self.service_call(
                 history_service.get_history,

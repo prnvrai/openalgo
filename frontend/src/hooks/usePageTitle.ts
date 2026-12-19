@@ -26,6 +26,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/sandbox/mypnl': 'Sandbox P&L',
   '/analyzer': 'Analyzer',
   '/tools': 'Tools',
+  '/ouroboros': 'Ouroboros',
   '/strategybuilder': 'Strategy Builder',
   '/strategybuilder/portfolio': 'Strategy Portfolio',
   '/optionchain': 'Option Chain',
