@@ -265,10 +265,10 @@ def yearly(result: Any) -> dict[str, Any]:
 
 def compact(trades: pd.DataFrame) -> list[dict[str, Any]]:
     """The trades the model reads: entry and exit, size, prices, P&L, days held and why it ended."""
-    rows = []
-    for _index, row in trades.iterrows():
-        rows.append({name: clean(row.get(name)) for name in TRADE_COLUMNS})
-    return rows
+    return [
+        {name: clean(row.get(name)) for name in TRADE_COLUMNS}
+        for row in trades.to_dict("records")
+    ]
 
 
 def card(result: Any, bars: pd.DataFrame) -> dict[str, Any]:
@@ -302,7 +302,7 @@ def markers(result: Any, bars: pd.DataFrame) -> list[dict[str, Any]]:
         return []
     opens = bars["timestamp"].astype("int64").to_numpy() // 10**6
     marks: list[dict[str, Any]] = []
-    for _index, trade in trades.tail(MARKED_TRADES).iterrows():
+    for trade in trades.tail(MARKED_TRADES).to_dict("records"):
         long = trade["direction"] == "long"
         units = clean(trade["entry_units"])
         number = int(trade["trade_id"])

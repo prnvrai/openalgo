@@ -74,6 +74,7 @@ const HistorifyCharts = lazy(() => import('@/pages/HistorifyCharts'))
 
 // Tools & Option Chain
 const Tools = lazy(() => import('@/pages/Tools'))
+const Ouroboros = lazy(() => import('@/pages/Ouroboros'))
 const OptionChain = lazy(() => import('@/pages/OptionChain'))
 const IVChart = lazy(() => import('@/pages/IVChart'))
 const Scalping = lazy(() => import('@/pages/Scalping'))
@@ -242,6 +243,7 @@ function App() {
                 <Route path="/sandbox/calculator" element={<SandboxCalculator />} />
                 <Route path="/analyzer" element={<Analyzer />} />
                 <Route path="/tools" element={<Tools />} />
+                <Route path="/ouroboros" element={<Ouroboros />} />
                 <Route path="/scalping" element={<Scalping />} />
                 <Route path="/optionchain" element={<OptionChain />} />
                 <Route path="/ivchart" element={<IVChart />} />

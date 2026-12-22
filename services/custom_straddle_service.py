@@ -22,6 +22,7 @@ from services.option_symbol_service import (
     construct_crypto_option_symbol,
     construct_option_symbol,
     find_atm_strike_from_actual,
+    find_atm_strikes_from_actual,
     get_available_strikes,
     get_option_exchange,
     no_underlying_future_message,
@@ -134,10 +135,9 @@ def get_custom_straddle_simulation(
             return False, {"status": "error", "message": "Failed to parse timestamps"}, 500
 
         # Compute ATM per candle
-        atm_per_row = []
-        for _, row in df_underlying.iterrows():
-            atm = find_atm_strike_from_actual(float(row["close"]), available_strikes)
-            atm_per_row.append(atm)
+        atm_per_row = find_atm_strikes_from_actual(
+            df_underlying["close"].to_numpy(dtype=float), available_strikes
+        )
         df_underlying["atm_strike"] = atm_per_row
 
         unique_strikes = set(s for s in atm_per_row if s is not None)
@@ -167,8 +167,7 @@ def get_custom_straddle_simulation(
                 if not df_ce.empty:
                     df_ce = _convert_timestamp_to_ist(df_ce)
                     if df_ce is not None:
-                        for ts, row in df_ce.iterrows():
-                            ce_lookup[ts] = float(row["close"])
+                        ce_lookup = df_ce["close"].astype(float).to_dict()
 
             success_pe, resp_pe, _ = get_history(
                 symbol=pe_symbol, exchange=options_exchange,
@@ -180,15 +179,14 @@ def get_custom_straddle_simulation(
                 if not df_pe.empty:
                     df_pe = _convert_timestamp_to_ist(df_pe)
                     if df_pe is not None:
-                        for ts, row in df_pe.iterrows():
-                            pe_lookup[ts] = float(row["close"])
+                        pe_lookup = df_pe["close"].astype(float).to_dict()
 
             strike_data[strike] = {"ce": ce_lookup, "pe": pe_lookup}
 
         # ── Simulation ──────────────────────────────────────────────
         # Group candles by trading day
         daily_candles = defaultdict(list)
-        for ts, row in df_underlying.iterrows():
+        for ts, row in zip(df_underlying.index, df_underlying.to_dict("records")):
             daily_candles[ts.date()].append((ts, row))
 
         cumulative_realized = 0.0

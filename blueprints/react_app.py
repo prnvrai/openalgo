@@ -353,6 +353,11 @@ def react_tools():
     return serve_react_app()
 
 
+@react_bp.route("/ouroboros")
+def react_ouroboros():
+    return serve_react_app()
+
+
 # IV Chart for options implied volatility
 @react_bp.route("/ivchart")
 def react_ivchart():

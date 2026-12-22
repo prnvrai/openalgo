@@ -142,13 +142,14 @@ def get_multi_strike_oi_data(
                         {"status": "error", "message": "Failed to parse underlying timestamps"},
                         500,
                     )
-                for ts, row in df_u.iterrows():
-                    try:
-                        underlying_series.append(
-                            {"time": int(ts.timestamp()), "value": round(float(row["close"]), 2)}
-                        )
-                    except (KeyError, TypeError, ValueError):
-                        continue
+                if "close" in df_u.columns:
+                    closes = pd.to_numeric(df_u["close"], errors="coerce")
+                    epochs = (df_u.index.astype("int64") // 10**9).tolist()
+                    for epoch_s, val in zip(epochs, closes.tolist()):
+                        if pd.notna(val):
+                            underlying_series.append(
+                                {"time": int(epoch_s), "value": round(float(val), 2)}
+                            )
 
         # ── Per-leg OI history, deduped by (symbol, exchange) ─────────
         oi_lookup: dict[tuple[str, str], list[dict]] = {}
@@ -168,12 +169,15 @@ def get_multi_strike_oi_data(
                 if not df_l.empty:
                     df_l = _convert_timestamp_to_ist(df_l)
                     if df_l is not None:
-                        for ts, row in df_l.iterrows():
-                            try:
-                                oi_val = float(row.get("oi", 0) or 0)
-                            except (TypeError, ValueError):
-                                oi_val = 0.0
-                            series.append({"time": int(ts.timestamp()), "value": round(oi_val, 2)})
+                        epochs = (df_l.index.astype("int64") // 10**9).tolist()
+                        if "oi" in df_l.columns:
+                            oi_vals = pd.to_numeric(df_l["oi"], errors="coerce").fillna(0.0).tolist()
+                        else:
+                            oi_vals = [0.0] * len(epochs)
+                        series = [
+                            {"time": int(epoch_s), "value": round(float(oi_val), 2)}
+                            for epoch_s, oi_val in zip(epochs, oi_vals)
+                        ]
             oi_lookup[(symbol, leg_exchange)] = series
 
         # ── Assemble per-leg response ─────────────────────────────────

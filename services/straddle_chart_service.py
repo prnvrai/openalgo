@@ -21,6 +21,7 @@ from services.option_symbol_service import (
     construct_crypto_option_symbol,
     construct_option_symbol,
     find_atm_strike_from_actual,
+    find_atm_strikes_from_actual,
     get_available_strikes,
     get_option_exchange,
     no_underlying_future_message,
@@ -214,11 +215,9 @@ def get_straddle_chart_data(
             return False, {"status": "error", "message": "Failed to parse underlying timestamps"}, 500
 
         # Step 4: For each candle, compute ATM strike
-        atm_per_row = []
-        for ts, row in df_underlying.iterrows():
-            close_price = float(row["close"])
-            atm = find_atm_strike_from_actual(close_price, available_strikes)
-            atm_per_row.append(atm)
+        atm_per_row = find_atm_strikes_from_actual(
+            df_underlying["close"].to_numpy(dtype=float), available_strikes
+        )
 
         df_underlying["atm_strike"] = atm_per_row
 
@@ -266,24 +265,25 @@ def get_straddle_chart_data(
                 if not df_ce.empty:
                     df_ce = _convert_timestamp_to_ist(df_ce)
                     if df_ce is not None:
-                        for ts, row in df_ce.iterrows():
-                            ce_lookup[ts] = float(row["close"])
+                        ce_lookup = df_ce["close"].astype(float).to_dict()
 
             if success_pe:
                 df_pe = pd.DataFrame(resp_pe.get("data", []))
                 if not df_pe.empty:
                     df_pe = _convert_timestamp_to_ist(df_pe)
                     if df_pe is not None:
-                        for ts, row in df_pe.iterrows():
-                            pe_lookup[ts] = float(row["close"])
+                        pe_lookup = df_pe["close"].astype(float).to_dict()
 
             strike_data[strike] = {"ce": ce_lookup, "pe": pe_lookup}
 
         # Step 7: Merge — walk underlying candles, pick CE/PE from the correct strike
         series = []
-        for ts, row in df_underlying.iterrows():
-            spot = float(row["close"])
-            atm_strike = row["atm_strike"]
+        for ts, spot, atm_strike in zip(
+            df_underlying.index,
+            df_underlying["close"].to_numpy(dtype=float),
+            df_underlying["atm_strike"],
+        ):
+            spot = float(spot)
 
             if atm_strike is None or atm_strike not in strike_data:
                 continue
