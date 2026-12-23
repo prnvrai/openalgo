@@ -390,6 +390,8 @@ def options_stockmock_run():
         orb_dir=str(body.get("orb_dir", "NONE")),
         combined_sl_rs=float(body["combined_sl_rs"]) if body.get("combined_sl_rs") not in (None, "") else None,
         combined_target_rs=float(body["combined_target_rs"]) if body.get("combined_target_rs") not in (None, "") else None,
+        combined_sl_pct=float(body["combined_sl_pct"]) if body.get("combined_sl_pct") not in (None, "") else None,
+        use_historical_lot_size=bool(body.get("use_historical_lot_size", True)),
         port_trail_trigger_rs=float(body["port_trail_trigger_rs"]) if body.get("port_trail_trigger_rs") not in (None, "") else None,
         port_trail_step_rs=float(body["port_trail_step_rs"]) if body.get("port_trail_step_rs") not in (None, "") else None,
         slippage_pct=float(body.get("slippage_pct", 0.5)),

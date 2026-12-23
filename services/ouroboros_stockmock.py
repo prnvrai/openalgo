@@ -38,11 +38,22 @@ import pandas as pd
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+EXCHANGE_FOR_SYMBOL: dict[str, str] = {
+    "NIFTY": "nfo",
+    "BANKNIFTY": "nfo",
+    "FINNIFTY": "nfo",
+    "MIDCPNIFTY": "nfo",
+    "SENSEX": "bfo",
+    "BANKEX": "bfo",
+}
+
 DEFAULT_LOT_SIZES: dict[str, int] = {
-    "NIFTY": 75,
+    "NIFTY": 65,
     "BANKNIFTY": 30,
     "FINNIFTY": 65,
     "MIDCPNIFTY": 120,
+    "SENSEX": 20,
+    "BANKEX": 30,
 }
 
 DEFAULT_STRIKE_STEPS: dict[str, float] = {
@@ -50,6 +61,8 @@ DEFAULT_STRIKE_STEPS: dict[str, float] = {
     "BANKNIFTY": 100.0,
     "FINNIFTY": 50.0,
     "MIDCPNIFTY": 25.0,
+    "SENSEX": 100.0,
+    "BANKEX": 100.0,
 }
 
 INDEX_NAME_MAP: dict[str, str] = {
@@ -57,7 +70,39 @@ INDEX_NAME_MAP: dict[str, str] = {
     "BANKNIFTY": "nifty bank",
     "FINNIFTY": "nifty fin service",
     "MIDCPNIFTY": "nifty midcap select",
+    "SENSEX": "sensex",
+    "BANKEX": "bankex",
 }
+
+
+def historical_lot_size(symbol: str, date_str: str) -> int:
+    """Historical NSE/BSE lot size revisions by trading date."""
+    s = symbol.upper().strip()
+    if s == "NIFTY":
+        if date_str < "2021-07-01":
+            return 75
+        if date_str < "2024-04-26":
+            return 50
+        if date_str < "2024-11-21":
+            return 25
+        if date_str < "2025-12-31":
+            return 75
+        return 65
+    if s == "BANKNIFTY":
+        if date_str < "2020-07-31":
+            return 20
+        if date_str < "2023-07-28":
+            return 25
+        if date_str < "2024-11-21":
+            return 15
+        if date_str < "2025-04-25":
+            return 30
+        if date_str < "2025-12-31":
+            return 35
+        return 30
+    if s == "SENSEX":
+        return 10 if date_str < "2025-01-01" else 20
+    return DEFAULT_LOT_SIZES.get(s, 50)
 
 
 def _default_lake_root() -> Path:
@@ -91,16 +136,13 @@ def _round_strike(value: float, round_to: float) -> float:
 
 
 def get_stockmock_meta(lake_root: Path | None = None) -> dict[str, Any]:
-    """Return available underlyings and expiry date ranges for the UI."""
+    """Return available underlyings (NFO + BFO) and expiry date ranges for the UI."""
     root = lake_root or _default_lake_root()
-    nfo_dir = root / "1m" / "nfo"
-    if not nfo_dir.exists():
-        return {"has_data": False, "underlyings": [], "message": f"Missing {nfo_dir}"}
-
-    preferred = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"]
+    preferred = ["NIFTY", "BANKNIFTY", "SENSEX", "FINNIFTY", "MIDCPNIFTY", "BANKEX"]
     items: list[dict[str, Any]] = []
     for sym in preferred:
-        d = nfo_dir / sym
+        ex = EXCHANGE_FOR_SYMBOL.get(sym, "nfo")
+        d = root / "1m" / ex / sym
         if not d.exists():
             continue
         files = sorted(d.glob("expiry=*.parquet"))
@@ -110,6 +152,7 @@ def get_stockmock_meta(lake_root: Path | None = None) -> dict[str, Any]:
         items.append(
             {
                 "symbol": sym,
+                "exchange": ex.upper(),
                 "expiries_count": len(expiries),
                 "min_expiry": expiries[0],
                 "max_expiry": expiries[-1],
@@ -277,10 +320,20 @@ def _resolve_leg_strike(
     straddle_w: float,
     step: float,
     round_to: float | None = None,
+    dte: int = 0,
 ) -> float | None:
     mode = str(cfg.get("strike_mode", "offset")).lower()
     opt_type = str(cfg.get("option_type", "CE")).upper()
     snap = round_to or step
+
+    if mode == "dte_pct_wing":
+        # Ouroboros Flagship formula: width = min(cap_pct, base_pct + dte_step_pct * DTE)
+        base_pct = float(cfg.get("wing_base_pct") or 1.75) / 100.0
+        dte_step = float(cfg.get("wing_dte_step_pct") or 0.25) / 100.0
+        cap_pct = float(cfg.get("wing_cap_pct") or 2.0) / 100.0
+        width = min(cap_pct, base_pct + dte_step * max(dte, 0))
+        raw = atm * (1.0 + width if opt_type == "CE" else 1.0 - width)
+        return _round_strike(raw, snap)
 
     if mode == "closest_premium":
         target_prem = float(cfg.get("target_premium") or 100.0)
@@ -331,6 +384,7 @@ def simulate_session(
     orb_dir: str = "NONE",
     combined_sl_rs: float | None = None,
     combined_target_rs: float | None = None,
+    combined_sl_pct: float | None = None,
     port_trail_trigger_rs: float | None = None,
     port_trail_step_rs: float | None = None,
     slippage_pct: float = 0.5,
@@ -465,9 +519,13 @@ def simulate_session(
     closed_history: list[dict[str, Any]] = []
     all_mins: set[int] = set()
 
+    dt_t_pre = datetime.strptime(trading_date, "%Y-%m-%d")
+    dt_e_pre = datetime.strptime(expiry_date, "%Y-%m-%d")
+    dte_pre = max((dt_e_pre - dt_t_pre).days, 0)
+
     for cfg in legs_cfg:
         opt_type = str(cfg.get("option_type", "CE")).upper()
-        strike = _resolve_leg_strike(cfg, at_entry, atm, straddle_w, step, round_to=strike_round_to)
+        strike = _resolve_leg_strike(cfg, at_entry, atm, straddle_w, step, round_to=strike_round_to, dte=dte_pre)
         if strike is None:
             return None
         sub = work[(work["strike"] == strike) & (work["option_type"] == opt_type)].sort_values("ist_min")
@@ -478,6 +536,13 @@ def simulate_session(
             return None
         active_legs.append(state)
         all_mins.update(k for k in state["bars"] if k > int(sub.iloc[0]["ist_min"]))
+
+    # Optional combined SL % based on initial net credit (e.g. 20% = 1.20x combined short premium)
+    effective_comb_sl_rs = combined_sl_rs
+    if (effective_comb_sl_rs is None or effective_comb_sl_rs <= 0) and combined_sl_pct is not None and float(combined_sl_pct) > 0:
+        short_credit_rs = sum(l["entry_px"] * l["qty"] for l in active_legs if l["action"] == "SELL")
+        if short_credit_rs > 0:
+            effective_comb_sl_rs = short_credit_rs * (float(combined_sl_pct) / 100.0)
 
     peak_mtm = 0.0
     port_trail_sl_floor: float | None = None
@@ -612,7 +677,7 @@ def simulate_session(
                 )
 
         port_exit_reason = None
-        if combined_sl_rs is not None and combined_sl_rs > 0 and total_mtm <= -abs(combined_sl_rs):
+        if effective_comb_sl_rs is not None and effective_comb_sl_rs > 0 and total_mtm <= -abs(effective_comb_sl_rs):
             port_exit_reason = "PORT_SL"
         elif combined_target_rs is not None and combined_target_rs > 0 and total_mtm >= abs(combined_target_rs):
             port_exit_reason = "PORT_TGT"
@@ -773,7 +838,8 @@ def _load_matching_day_frames(
     root: Path,
 ) -> tuple[list[tuple[str, str, pd.DataFrame]], int]:
     """Load & filter candidate trading day DataFrames once (reused by heatmaps!)."""
-    opt_dir = root / "1m" / "nfo" / sym
+    ex = EXCHANGE_FOR_SYMBOL.get(sym.upper().strip(), "nfo")
+    opt_dir = root / "1m" / ex / sym
     if not opt_dir.exists():
         return [], 0
 
@@ -911,6 +977,8 @@ def run_stockmock_backtest(
     orb_dir: str = "NONE",
     combined_sl_rs: float | None = None,
     combined_target_rs: float | None = None,
+    combined_sl_pct: float | None = None,
+    use_historical_lot_size: bool = True,
     port_trail_trigger_rs: float | None = None,
     port_trail_step_rs: float | None = None,
     slippage_pct: float = 0.5,
@@ -946,6 +1014,7 @@ def run_stockmock_backtest(
 
     sessions: list[dict[str, Any]] = []
     for t_str, exp, g in day_frames:
+        eff_lot = historical_lot_size(sym, t_str) if use_historical_lot_size else ls
         res = simulate_session(
             day_df=g,
             trading_date=t_str,
@@ -955,7 +1024,7 @@ def run_stockmock_backtest(
             exit_time=exit_time,
             step=step,
             strike_round_to=strike_round_to,
-            lot_size=ls,
+            lot_size=eff_lot,
             move_sl_to_cost=move_sl_to_cost,
             reentry_mode=reentry_mode,
             max_reentries=max_reentries,
@@ -965,6 +1034,7 @@ def run_stockmock_backtest(
             orb_dir=orb_dir,
             combined_sl_rs=combined_sl_rs,
             combined_target_rs=combined_target_rs,
+            combined_sl_pct=combined_sl_pct,
             port_trail_trigger_rs=port_trail_trigger_rs,
             port_trail_step_rs=port_trail_step_rs,
             slippage_pct=slippage_pct,

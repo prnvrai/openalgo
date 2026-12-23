@@ -475,10 +475,13 @@ export interface StockMockMetaItem {
 export interface StockMockLegInput {
   action: 'BUY' | 'SELL'
   option_type: 'CE' | 'PE'
-  strike_mode?: 'offset' | 'closest_premium' | 'straddle_width'
+  strike_mode?: 'offset' | 'closest_premium' | 'straddle_width' | 'dte_pct_wing'
   strike_offset: number
   target_premium?: number | null
   straddle_width_mult?: number | null
+  wing_base_pct?: number | null
+  wing_dte_step_pct?: number | null
+  wing_cap_pct?: number | null
   lots: number
   sl_pct: number | null
   tgt_pct: number | null
@@ -623,6 +626,8 @@ export async function runStockMockBacktest(payload: {
   orb_dir?: 'NONE' | 'HIGH' | 'LOW'
   combined_sl_rs?: number | null
   combined_target_rs?: number | null
+  combined_sl_pct?: number | null
+  use_historical_lot_size?: boolean
   port_trail_trigger_rs?: number | null
   port_trail_step_rs?: number | null
   slippage_pct?: number

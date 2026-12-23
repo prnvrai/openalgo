@@ -16,7 +16,20 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as const
 const MMI_ZONES = ['Extreme Fear', 'Fear', 'Neutral', 'Greed', 'Extreme Greed'] as const
 const EMA_QUICK = [5, 10, 15, 20, 22, 30, 50, 100, 180, 200]
 
-const PRESETS: Record<string, { label: string; legs: StockMockLegInput[]; moveToCost: boolean }> = {
+const PRESETS: Record<string, { label: string; legs: StockMockLegInput[]; moveToCost: boolean; entryTime?: string; exitTime?: string; combSlPct?: string }> = {
+  flagship_0924: {
+    label: 'Flagship 09:24',
+    moveToCost: false,
+    entryTime: '09:24',
+    exitTime: '15:14',
+    combSlPct: '20',
+    legs: [
+      { action: 'SELL', option_type: 'CE', strike_mode: 'offset', strike_offset: 0, lots: 3, sl_pct: 25, tgt_pct: null, trail_pct: null },
+      { action: 'SELL', option_type: 'PE', strike_mode: 'offset', strike_offset: 0, lots: 3, sl_pct: 25, tgt_pct: null, trail_pct: null },
+      { action: 'BUY', option_type: 'CE', strike_mode: 'dte_pct_wing', strike_offset: 0, wing_base_pct: 1.75, wing_dte_step_pct: 0.25, wing_cap_pct: 2.0, lots: 4, sl_pct: null, tgt_pct: null, trail_pct: null },
+      { action: 'BUY', option_type: 'PE', strike_mode: 'dte_pct_wing', strike_offset: 0, wing_base_pct: 1.75, wing_dte_step_pct: 0.25, wing_cap_pct: 2.0, lots: 4, sl_pct: null, tgt_pct: null, trail_pct: null },
+    ],
+  },
   straddle: {
     label: '9:20 Straddle',
     moveToCost: false,
@@ -128,6 +141,8 @@ export default function StockMockTab() {
   const [orbDir, setOrbDir] = useState<'NONE' | 'HIGH' | 'LOW'>('NONE')
   const [combinedSl, setCombinedSl] = useState('')
   const [combinedTgt, setCombinedTgt] = useState('')
+  const [combinedSlPct, setCombinedSlPct] = useState('')
+  const [useHistLots, setUseHistLots] = useState(true)
   const [portTrailTrig, setPortTrailTrig] = useState('')
   const [portTrailStep, setPortTrailStep] = useState('')
 
@@ -155,6 +170,9 @@ export default function StockMockTab() {
     if (!p) return
     setLegs(p.legs.map((l) => ({ ...l })))
     setMoveToCost(p.moveToCost)
+    if (p.entryTime) setEntryTime(p.entryTime)
+    if (p.exitTime) setExitTime(p.exitTime)
+    setCombinedSlPct(p.combSlPct ?? '')
     setSaveTitle(`${underlying} ${p.label}`)
   }
 
@@ -203,6 +221,8 @@ export default function StockMockTab() {
         orb_dir: orbDir,
         combined_sl_rs: combinedSl ? Number(combinedSl) : null,
         combined_target_rs: combinedTgt ? Number(combinedTgt) : null,
+        combined_sl_pct: combinedSlPct ? Number(combinedSlPct) : null,
+        use_historical_lot_size: useHistLots,
         port_trail_trigger_rs: portTrailTrig ? Number(portTrailTrig) : null,
         port_trail_step_rs: portTrailStep ? Number(portTrailStep) : null,
       })
@@ -481,8 +501,18 @@ export default function StockMockTab() {
                     <option value="offset">ATM Offset</option>
                     <option value="closest_premium">Closest ₹</option>
                     <option value="straddle_width">Straddle ×</option>
+                    <option value="dte_pct_wing">DTE % Wing</option>
                   </select>
-                  {mode === 'closest_premium' ? (
+                  {mode === 'dte_pct_wing' ? (
+                    <input
+                      type="number"
+                      step="0.25"
+                      title="Base wing % at 0DTE (caps at 2.0%)"
+                      className="h-8 rounded border border-border bg-background px-2"
+                      value={leg.wing_base_pct ?? 1.75}
+                      onChange={(e) => setLegs(legs.map((l, idx) => (idx === i ? { ...l, wing_base_pct: Number(e.target.value), wing_dte_step_pct: l.wing_dte_step_pct ?? 0.25, wing_cap_pct: l.wing_cap_pct ?? 2.0 } : l)))}
+                    />
+                  ) : mode === 'closest_premium' ? (
                     <input
                       type="number"
                       className="h-8 rounded border border-border bg-background px-2"
@@ -543,10 +573,24 @@ export default function StockMockTab() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={moveToCost} onChange={(e) => setMoveToCost(e.target.checked)} />
                 Move SL to Cost on hit
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={useHistLots} onChange={(e) => setUseHistLots(e.target.checked)} />
+                Historical Lot Sizes
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">Comb SL %:</span>
+                <input
+                  type="number"
+                  placeholder="Off"
+                  className="w-16 h-7 rounded border border-border bg-background px-1.5"
+                  value={combinedSlPct}
+                  onChange={(e) => setCombinedSlPct(e.target.value)}
+                />
               </label>
               <Button
                 size="sm"
