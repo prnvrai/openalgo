@@ -1,6 +1,10 @@
 """Ouroboros Research Engine Blueprint (session-authenticated)."""
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 from flask import Blueprint, jsonify, request, session
 
 from services.ouroboros_execution_guard import (
@@ -191,6 +195,44 @@ def quant_portfolio_lab():
                     "tearsheet": tearsheet,
                     "portfolio_opt": portfolio_opt,
                     "skip_report": raw["skip_report"],
+                },
+            }
+        ),
+        200,
+    )
+
+
+@ouroboros_bp.route("/backtests", methods=["GET"])
+@check_session_validity
+def list_backtests():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    lab_dir = Path(os.getenv("OUROBOROS_RESEARCH_LAB_DIR", r"F:\openalgo-trial\research-lab"))
+    exp_file = lab_dir / "experiments.jsonl"
+    items: list[dict] = []
+    if exp_file.exists():
+        for line in exp_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    items.append(obj)
+            except json.JSONDecodeError:
+                continue
+    # Sort highest score first, then newest
+    items.sort(key=lambda r: (int(r.get("score") or 0), str(r.get("created_at") or "")), reverse=True)
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "data": {
+                    "lab_dir": str(lab_dir),
+                    "experiments_file": str(exp_file),
+                    "count": len(items),
+                    "experiments": items,
                 },
             }
         ),

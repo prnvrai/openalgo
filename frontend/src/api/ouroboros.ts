@@ -214,3 +214,63 @@ export async function fetchCopyTradingStatus(): Promise<CopyTradingStatus> {
   )
   return res.data.data
 }
+
+export interface BacktestMetrics {
+  days: number
+  total_return_rs: number
+  cagr_pct: number
+  sharpe: number
+  sortino: number
+  calmar: number
+  omega_ratio: number
+  profit_factor: number
+  win_rate_pct: number
+  payoff_ratio: number
+  expectancy_rs: number
+  max_drawdown_rs: number
+  max_drawdown_pct: number
+  longest_dd_days: number
+  ulcer_index: number
+  tail_ratio: number
+  var_95_rs: number
+  cvar_95_rs: number
+  worst_day_rs: number
+}
+
+export interface BacktestExperiment {
+  strategy_id: string
+  title: string
+  created_at: string
+  date_range: string
+  initial_capital_rs: number
+  total_trades: number
+  num_tests: number
+  charges_rs: number
+  skip_pnl_saved_rs: number | null
+  score: number
+  verdict: 'PROMOTE' | 'REVIEW' | 'REJECT'
+  score_breakdown: Record<string, number>
+  gates: Record<string, boolean | null>
+  full: BacktestMetrics
+  is: BacktestMetrics
+  oos: BacktestMetrics
+  dsr_sharpe: number
+  oos_retention_ratio: number
+  mc_dd_p95_pct: number
+  yearly_pnl_rs: Record<string, number>
+  equity_curve: { date: string; equity: number }[]
+  params: Record<string, unknown>
+  notes: string
+}
+
+export interface BacktestsResponse {
+  lab_dir: string
+  experiments_file: string
+  count: number
+  experiments: BacktestExperiment[]
+}
+
+export async function fetchBacktests(): Promise<BacktestsResponse> {
+  const res = await webClient.get<{ status: string; data: BacktestsResponse }>('/api/ouroboros/backtests')
+  return res.data.data
+}

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Compass, Database, FlaskConical, LineChart, ShieldCheck, Users } from 'lucide-react'
+import { BarChart3, Compass, Database, FlaskConical, Library, LineChart, ShieldCheck, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
+  fetchBacktests,
   fetchCopyTradingStatus,
   fetchIndexSheet,
   fetchOptionsCoverage,
@@ -10,6 +11,8 @@ import {
   fetchPortfolioLab,
   queryOptionsBars,
   runWorkbenchEvaluate,
+  type BacktestExperiment,
+  type BacktestsResponse,
   type CopyTradingStatus,
   type IndexSheetRow,
   type OptionsCoverageItem,
@@ -21,7 +24,7 @@ import {
   type WorkbenchResult,
 } from '@/api/ouroboros'
 
-type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'copy-trading'
+type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'backtests' | 'copy-trading'
 
 const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'overview', label: 'Data Lake & Trust', icon: Database },
@@ -29,6 +32,7 @@ const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
   { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
   { key: 'quant-lab', label: 'Portfolio & Quant Lab', icon: BarChart3 },
+  { key: 'backtests', label: 'Backtest Library', icon: Library },
   { key: 'copy-trading', label: 'Copy Trading', icon: Users },
 ]
 
@@ -75,6 +79,9 @@ export default function Ouroboros() {
   const [portfolioOpt, setPortfolioOpt] = useState<PortfolioOptimizeResult | null>(null)
   const [skipReport, setSkipReport] = useState<SkipReportResult | null>(null)
   const [copyStatus, setCopyStatus] = useState<CopyTradingStatus | null>(null)
+  const [backtests, setBacktests] = useState<BacktestsResponse | null>(null)
+  const [selectedBt, setSelectedBt] = useState<BacktestExperiment | null>(null)
+  const [verdictFilter, setVerdictFilter] = useState<'ALL' | 'PROMOTE' | 'REVIEW' | 'REJECT'>('ALL')
 
   useEffect(() => {
     let active = true
@@ -585,6 +592,173 @@ export default function Ouroboros() {
                 ))}
               </CardContent>
             </Card>
+          )}
+        </div>
+      )}
+
+      {tab === 'backtests' && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Backtest Library (CREATE-Quant Scored)</CardTitle>
+              <CardDescription>
+                Every strategy evaluated by <code>research-lab/tearsheet.py</code> appears here automatically with its 0–100 Robustness Score, IS vs OOS stats, Deflated Sharpe, Monte Carlo DD, and anti-overfitting gates.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true)
+                  setError(null)
+                  try {
+                    const res = await fetchBacktests()
+                    setBacktests(res)
+                    setSelectedBt(res.experiments[0] ?? null)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setLoading(false)
+                  }
+                }}
+              >
+                Refresh Library
+              </Button>
+              {(['ALL', 'PROMOTE', 'REVIEW', 'REJECT'] as const).map((v) => (
+                <Button
+                  key={v}
+                  size="sm"
+                  variant={verdictFilter === v ? 'default' : 'outline'}
+                  onClick={() => setVerdictFilter(v)}
+                >
+                  {v}
+                </Button>
+              ))}
+            </CardContent>
+          </Card>
+
+          {backtests && backtests.count === 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">No Backtests Logged Yet</CardTitle>
+                <CardDescription>
+                  Zero fake data is shown. Once your first strategy finishes via <code>tearsheet.py</code>, it will save to{' '}
+                  <code className="font-mono">{backtests.experiments_file}</code> and show up here automatically.
+                </CardDescription>
+              </CardHeader>
+            </Card>
+          )}
+
+          {backtests && backtests.count > 0 && (
+            <Card>
+              <CardContent className="pt-4 overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground text-left">
+                      <th className="py-2 pr-3">Score</th>
+                      <th className="py-2 pr-3">Verdict</th>
+                      <th className="py-2 pr-3">Strategy</th>
+                      <th className="py-2 pr-3">Range</th>
+                      <th className="py-2 pr-3 text-right">IS → OOS Sharpe</th>
+                      <th className="py-2 pr-3 text-right">DSR</th>
+                      <th className="py-2 pr-3 text-right">Max DD</th>
+                      <th className="py-2 pr-3 text-right">Net PnL</th>
+                      <th className="py-2 text-right">Tests</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backtests.experiments
+                      .filter((b) => verdictFilter === 'ALL' || b.verdict === verdictFilter)
+                      .map((b, idx) => {
+                        const badgeCls =
+                          b.verdict === 'PROMOTE'
+                            ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                            : b.verdict === 'REVIEW'
+                              ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                              : 'bg-red-500/15 text-red-500 border-red-500/30'
+                        return (
+                          <tr
+                            key={`${b.strategy_id}-${idx}`}
+                            onClick={() => setSelectedBt(b)}
+                            className={`border-b border-border/50 cursor-pointer hover:bg-accent/50 ${selectedBt === b ? 'bg-accent/60' : ''}`}
+                          >
+                            <td className="py-2 pr-3 font-bold text-foreground">{b.score}/100</td>
+                            <td className="py-2 pr-3">
+                              <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] ${badgeCls}`}>{b.verdict}</span>
+                            </td>
+                            <td className="py-2 pr-3">{b.strategy_id}</td>
+                            <td className="py-2 pr-3 text-muted-foreground">{b.date_range}</td>
+                            <td className="py-2 pr-3 text-right">{b.is.sharpe} → {b.oos.sharpe}</td>
+                            <td className="py-2 pr-3 text-right">{b.dsr_sharpe}</td>
+                            <td className="py-2 pr-3 text-right text-red-500">{b.full.max_drawdown_pct}%</td>
+                            <td className={`py-2 pr-3 text-right ${b.full.total_return_rs >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+                              Rs {b.full.total_return_rs.toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-2 text-right">{b.num_tests}</td>
+                          </tr>
+                        )
+                      })}
+                  </tbody>
+                </table>
+              </CardContent>
+            </Card>
+          )}
+
+          {selectedBt && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">{selectedBt.title} ({selectedBt.strategy_id})</CardTitle>
+                  <CardDescription>
+                    Score {selectedBt.score}/100 ({selectedBt.verdict}) · MC p95 DD: {selectedBt.mc_dd_p95_pct}% · Win: {selectedBt.full.win_rate_pct}% · PF: {selectedBt.full.profit_factor}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <SparkSvg values={selectedBt.equity_curve.map((p) => p.equity)} stroke={selectedBt.full.total_return_rs >= 0 ? '#22c55e' : '#ef4444'} />
+                  <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                    <div>Sortino: {selectedBt.full.sortino}</div>
+                    <div>Calmar: {selectedBt.full.calmar}</div>
+                    <div>CVaR 95%: Rs {selectedBt.full.cvar_95_rs}</div>
+                    <div>Ulcer: {selectedBt.full.ulcer_index}</div>
+                    <div>OOS Retention: {selectedBt.oos_retention_ratio}</div>
+                    <div>Trades: {selectedBt.total_trades}</div>
+                  </div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">Score Breakdown & Anti-Overfitting Gates</CardTitle>
+                  <CardDescription>{selectedBt.notes || 'Click any row in the library to compare.'}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs font-mono">
+                  <div className="space-y-1">
+                    {Object.entries(selectedBt.score_breakdown).map(([k, v]) => (
+                      <div key={k} className="flex justify-between">
+                        <span className="text-muted-foreground">{k}</span>
+                        <span>{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="border-t border-border pt-2 flex flex-wrap gap-2">
+                    {Object.entries(selectedBt.gates).map(([k, ok]) => (
+                      <span
+                        key={k}
+                        className={`rounded border px-2 py-0.5 text-[10px] ${
+                          ok === true
+                            ? 'border-emerald-500/40 text-emerald-500'
+                            : ok === false
+                              ? 'border-red-500/40 text-red-500'
+                              : 'border-border text-muted-foreground'
+                        }`}
+                      >
+                        {k}: {ok === null ? 'n/a' : ok ? 'PASS' : 'FAIL'}
+                      </span>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
           )}
         </div>
       )}
