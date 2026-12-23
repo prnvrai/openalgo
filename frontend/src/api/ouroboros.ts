@@ -485,7 +485,9 @@ export interface StockMockLegInput {
   lots: number
   sl_pct: number | null
   tgt_pct: number | null
+  trail_mode?: 'NONE' | 'PCT' | 'PTS'
   trail_pct?: number | null
+  trail_pts?: number | null
 }
 
 export interface StockMockHeatmapCell {
@@ -606,6 +608,7 @@ export async function runStockMockBacktest(payload: {
   end_date: string
   entry_time: string
   exit_time: string
+  backtest_mode?: 'intraday' | 'positional'
   legs: StockMockLegInput[]
   weekdays?: string[]
   expiry_only?: boolean
@@ -628,8 +631,11 @@ export async function runStockMockBacktest(payload: {
   combined_target_rs?: number | null
   combined_sl_pct?: number | null
   use_historical_lot_size?: boolean
+  port_trail_mode?: 'RS' | 'PCT'
   port_trail_trigger_rs?: number | null
   port_trail_step_rs?: number | null
+  port_trail_trigger_pct?: number | null
+  port_trail_floor_pct?: number | null
   slippage_pct?: number
   charges_per_leg_rs?: number
   lot_size?: number

@@ -385,10 +385,14 @@ def simulate_session(
     combined_sl_rs: float | None = None,
     combined_target_rs: float | None = None,
     combined_sl_pct: float | None = None,
+    port_trail_mode: str = "RS",
     port_trail_trigger_rs: float | None = None,
     port_trail_step_rs: float | None = None,
+    port_trail_trigger_pct: float | None = None,
+    port_trail_floor_pct: float | None = None,
     slippage_pct: float = 0.5,
     charges_per_leg_rs: float = 40.0,
+    is_positional: bool = False,
 ) -> dict[str, Any] | None:
     """Simulate a single trading session minute-by-minute (zero look-ahead)."""
     if day_df.empty or not legs_cfg:
@@ -403,11 +407,27 @@ def simulate_session(
     work = day_df.copy()
     if "ist_min" not in work.columns:
         work["ist_min"] = work["ts_epoch_ms"].apply(_ist_minutes_from_epoch_ms)
-    work = work[(work["ist_min"] >= entry_min) & (work["ist_min"] <= exit_min)]
+    if is_positional:
+        # In positional mode, rows span multiple trading dates (use ts_epoch_ms as ordering key)
+        work = work.sort_values("ts_epoch_ms")
+        first_date = str(work.iloc[0]["trading_date"])[:10]
+        last_date = str(work.iloc[-1]["trading_date"])[:10]
+        keep_mask = ~(
+            ((work["trading_date"].astype(str).str[:10] == first_date) & (work["ist_min"] < entry_min))
+            | ((work["trading_date"].astype(str).str[:10] == last_date) & (work["ist_min"] > exit_min))
+        )
+        work = work[keep_mask]
+        # Map each bar to a monotonic minute-index via ts_epoch_ms // 60000
+        work["bar_key"] = (work["ts_epoch_ms"].astype("int64") // 60000)
+        at_entry_df = work[work["trading_date"].astype(str).str[:10] == first_date]
+        at_entry = _snapshot_at_entry(at_entry_df, entry_min)
+    else:
+        work = work[(work["ist_min"] >= entry_min) & (work["ist_min"] <= exit_min)]
+        work["bar_key"] = work["ist_min"].astype("int64")
+        at_entry = _snapshot_at_entry(work, entry_min)
     if work.empty:
         return None
 
-    at_entry = _snapshot_at_entry(work, entry_min)
     atm, straddle_w = _find_atm_and_straddle_width(at_entry, step, round_to=strike_round_to)
     if atm is None:
         return None
@@ -426,14 +446,16 @@ def simulate_session(
         sl_pct = cfg.get("sl_pct")
         tgt_pct = cfg.get("tgt_pct")
         trail_pct = cfg.get("trail_pct")
+        trail_pts = cfg.get("trail_pts")
+        trail_mode = str(cfg.get("trail_mode") or ("PTS" if trail_pts else ("PCT" if trail_pct else "NONE"))).upper()
 
         bars_by_min = {
-            int(r.ist_min): (float(r.open), float(r.high), float(r.low), float(r.close))
+            int(r.bar_key): (float(r.open), float(r.high), float(r.low), float(r.close))
             for r in sub_df.itertuples(index=False)
         }
         if not bars_by_min:
             return None
-        first_m = int(sub_df.iloc[0]["ist_min"])
+        first_m = int(sub_df.iloc[0]["bar_key"])
         ref_px = fixed_cost if fixed_cost is not None else float(sub_df.iloc[0]["close"])
         if ref_px <= 0:
             return None
@@ -472,7 +494,9 @@ def simulate_session(
             "entry_min": first_m if entered else None,
             "sl_pct": float(sl_pct) if sl_pct is not None and float(sl_pct) > 0 else None,
             "tgt_pct": float(tgt_pct) if tgt_pct is not None and float(tgt_pct) > 0 else None,
+            "trail_mode": trail_mode,
             "trail_pct": float(trail_pct) if trail_pct is not None and float(trail_pct) > 0 else None,
+            "trail_pts": float(trail_pts) if trail_pts is not None and float(trail_pts) > 0 else None,
             "sl_px": sl_px,
             "tgt_px": tgt_px,
             "best_px": entry_px,
@@ -528,21 +552,24 @@ def simulate_session(
         strike = _resolve_leg_strike(cfg, at_entry, atm, straddle_w, step, round_to=strike_round_to, dte=dte_pre)
         if strike is None:
             return None
-        sub = work[(work["strike"] == strike) & (work["option_type"] == opt_type)].sort_values("ist_min")
+        sub = work[(work["strike"] == strike) & (work["option_type"] == opt_type)].sort_values("bar_key")
         if sub.empty:
             return None
         state = _make_leg_state(cfg, strike, sub, is_reentry=False)
         if state is None:
             return None
         active_legs.append(state)
-        all_mins.update(k for k in state["bars"] if k > int(sub.iloc[0]["ist_min"]))
+        all_mins.update(k for k in state["bars"] if k > int(sub.iloc[0]["bar_key"]))
 
     # Optional combined SL % based on initial net credit (e.g. 20% = 1.20x combined short premium)
+    short_credit_rs = sum(l["entry_px"] * l["qty"] for l in active_legs if l["action"] == "SELL")
     effective_comb_sl_rs = combined_sl_rs
     if (effective_comb_sl_rs is None or effective_comb_sl_rs <= 0) and combined_sl_pct is not None and float(combined_sl_pct) > 0:
-        short_credit_rs = sum(l["entry_px"] * l["qty"] for l in active_legs if l["action"] == "SELL")
         if short_credit_rs > 0:
             effective_comb_sl_rs = short_credit_rs * (float(combined_sl_pct) / 100.0)
+    use_port_pct_trail = str(port_trail_mode).upper() == "PCT" and port_trail_trigger_pct is not None and float(port_trail_trigger_pct) > 0 and short_credit_rs > 0
+    port_pct_trig_rs = (short_credit_rs * float(port_trail_trigger_pct) / 100.0) if use_port_pct_trail else None
+    port_pct_floor_rs = (short_credit_rs * float(port_trail_floor_pct or 0.0) / 100.0) if use_port_pct_trail else None
 
     peak_mtm = 0.0
     port_trail_sl_floor: float | None = None
@@ -602,22 +629,34 @@ def simulate_session(
                         _activate_entry(leg, leg["orb_low"], m)
                 continue
 
-            # Leg-wise trailing SL update
-            if leg["trail_pct"] is not None and leg["sl_px"] is not None:
-                if leg["action"] == "SELL" and lo < leg["best_px"]:
-                    drop_pct = (leg["best_px"] - lo) / leg["best_px"] * 100.0
-                    if drop_pct >= leg["trail_pct"]:
-                        steps = int(drop_pct // leg["trail_pct"])
-                        shift = leg["best_px"] * (leg["trail_pct"] * steps / 100.0)
-                        leg["sl_px"] = min(leg["sl_px"], leg["sl_px"] - shift)
-                        leg["best_px"] = lo
-                elif leg["action"] == "BUY" and h > leg["best_px"]:
-                    rise_pct = (h - leg["best_px"]) / leg["best_px"] * 100.0
-                    if rise_pct >= leg["trail_pct"]:
-                        steps = int(rise_pct // leg["trail_pct"])
-                        shift = leg["best_px"] * (leg["trail_pct"] * steps / 100.0)
-                        leg["sl_px"] = max(leg["sl_px"], leg["sl_px"] + shift)
-                        leg["best_px"] = h
+            # Leg-wise trailing SL update (by % OR by fixed points/Rs)
+            if leg["sl_px"] is not None:
+                tmode = leg.get("trail_mode", "PCT")
+                if tmode == "PCT" and leg["trail_pct"] is not None:
+                    if leg["action"] == "SELL" and lo < leg["best_px"]:
+                        drop_pct = (leg["best_px"] - lo) / leg["best_px"] * 100.0
+                        if drop_pct >= leg["trail_pct"]:
+                            steps = int(drop_pct // leg["trail_pct"])
+                            shift = leg["best_px"] * (leg["trail_pct"] * steps / 100.0)
+                            leg["sl_px"] = min(leg["sl_px"], leg["sl_px"] - shift)
+                            leg["best_px"] = lo
+                    elif leg["action"] == "BUY" and h > leg["best_px"]:
+                        rise_pct = (h - leg["best_px"]) / leg["best_px"] * 100.0
+                        if rise_pct >= leg["trail_pct"]:
+                            steps = int(rise_pct // leg["trail_pct"])
+                            shift = leg["best_px"] * (leg["trail_pct"] * steps / 100.0)
+                            leg["sl_px"] = max(leg["sl_px"], leg["sl_px"] + shift)
+                            leg["best_px"] = h
+                elif tmode == "PTS" and leg.get("trail_pts") is not None:
+                    step_pts = leg["trail_pts"]
+                    if leg["action"] == "SELL" and lo <= leg["best_px"] - step_pts:
+                        steps = int((leg["best_px"] - lo) // step_pts)
+                        leg["sl_px"] = min(leg["sl_px"], leg["sl_px"] - step_pts * steps)
+                        leg["best_px"] -= step_pts * steps
+                    elif leg["action"] == "BUY" and h >= leg["best_px"] + step_pts:
+                        steps = int((h - leg["best_px"]) // step_pts)
+                        leg["sl_px"] = max(leg["sl_px"], leg["sl_px"] + step_pts * steps)
+                        leg["best_px"] += step_pts * steps
 
             # Intrabar SL / Target check
             if leg["action"] == "SELL":
@@ -664,12 +703,14 @@ def simulate_session(
                 if leg["entered"] and not leg["closed"]:
                     leg["sl_px"] = leg["entry_px"]
 
-        # Combined portfolio SL / Target / Trailing SL check on MTM close
+        # Combined portfolio SL / Target / Trailing SL check on MTM close (Rs OR %)
         open_mtm = sum(_leg_pnl(l, l["last_close"]) for l in active_legs if l["entered"] and not l["closed"])
         total_mtm = realized_pnl_so_far + open_mtm
         if total_mtm > peak_mtm:
             peak_mtm = total_mtm
-            if port_trail_trigger_rs and port_trail_step_rs and peak_mtm >= port_trail_trigger_rs:
+            if use_port_pct_trail and port_pct_trig_rs is not None and peak_mtm >= port_pct_trig_rs:
+                port_trail_sl_floor = max(port_trail_sl_floor or 0.0, port_pct_floor_rs or 0.0)
+            elif port_trail_trigger_rs and port_trail_step_rs and peak_mtm >= port_trail_trigger_rs:
                 excess = peak_mtm - port_trail_trigger_rs
                 port_trail_sl_floor = max(
                     port_trail_sl_floor or 0.0,
@@ -727,7 +768,11 @@ def simulate_session(
                 "lots": l["lots"],
                 "entry_px": round(l["entry_px"], 2),
                 "exit_px": round(l["exit_px"], 2),
-                "exit_time": f"{l['exit_min'] // 60:02d}:{l['exit_min'] % 60:02d}",
+                "exit_time": (
+                    datetime.fromtimestamp((l["exit_min"] * 60), tz=IST).strftime("%m-%d %H:%M")
+                    if is_positional and l["exit_min"] is not None
+                    else f"{(l['exit_min'] % 1440) // 60:02d}:{l['exit_min'] % 60:02d}"
+                ),
                 "reason": ("RE_" if l.get("is_reentry") else "") + str(l["exit_reason"]),
                 "pnl_rs": round(_leg_pnl(l, l["exit_px"]), 0),
             }
@@ -957,6 +1002,7 @@ def run_stockmock_backtest(
     end_date: str = "2026-12-08",
     entry_time: str = "09:20",
     exit_time: str = "15:15",
+    backtest_mode: str = "intraday",
     legs: list[dict[str, Any]] | None = None,
     weekdays: list[str] | None = None,
     expiry_only: bool = False,
@@ -979,16 +1025,20 @@ def run_stockmock_backtest(
     combined_target_rs: float | None = None,
     combined_sl_pct: float | None = None,
     use_historical_lot_size: bool = True,
+    port_trail_mode: str = "RS",
     port_trail_trigger_rs: float | None = None,
     port_trail_step_rs: float | None = None,
+    port_trail_trigger_pct: float | None = None,
+    port_trail_floor_pct: float | None = None,
     slippage_pct: float = 0.5,
     charges_per_leg_rs: float = 40.0,
     lot_size: int | None = None,
     lake_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Run a multi-session StockMock/AlgoTest-grade 1m options backtest."""
+    """Run a multi-session intraday OR positional 1m options backtest."""
     root = lake_root or _default_lake_root()
     sym = underlying.upper().strip()
+    is_pos = str(backtest_mode).lower() == "positional"
     legs_cfg = legs or [
         {"action": "SELL", "option_type": "CE", "strike_mode": "offset", "strike_offset": 0, "lots": 1, "sl_pct": 25},
         {"action": "SELL", "option_type": "PE", "strike_mode": "offset", "strike_offset": 0, "lots": 1, "sl_pct": 25},
@@ -1000,10 +1050,10 @@ def run_stockmock_backtest(
         sym=sym,
         start_date=start_date,
         end_date=end_date,
-        weekdays=weekdays,
-        expiry_only=expiry_only,
-        min_dte=min_dte,
-        max_dte=max_dte,
+        weekdays=None if is_pos else weekdays,
+        expiry_only=False if is_pos else expiry_only,
+        min_dte=None if is_pos else min_dte,
+        max_dte=None if is_pos else max_dte,
         ema_period=ema_period,
         ema_condition=ema_condition,
         vix_min=vix_min,
@@ -1013,35 +1063,83 @@ def run_stockmock_backtest(
     )
 
     sessions: list[dict[str, Any]] = []
-    for t_str, exp, g in day_frames:
-        eff_lot = historical_lot_size(sym, t_str) if use_historical_lot_size else ls
-        res = simulate_session(
-            day_df=g,
-            trading_date=t_str,
-            expiry_date=exp,
-            legs_cfg=legs_cfg,
-            entry_time=entry_time,
-            exit_time=exit_time,
-            step=step,
-            strike_round_to=strike_round_to,
-            lot_size=eff_lot,
-            move_sl_to_cost=move_sl_to_cost,
-            reentry_mode=reentry_mode,
-            max_reentries=max_reentries,
-            wt_pct=wt_pct,
-            wt_dir=wt_dir,
-            orb_end_time=orb_end_time,
-            orb_dir=orb_dir,
-            combined_sl_rs=combined_sl_rs,
-            combined_target_rs=combined_target_rs,
-            combined_sl_pct=combined_sl_pct,
-            port_trail_trigger_rs=port_trail_trigger_rs,
-            port_trail_step_rs=port_trail_step_rs,
-            slippage_pct=slippage_pct,
-            charges_per_leg_rs=charges_per_leg_rs,
-        )
-        if res is not None:
-            sessions.append(res)
+    if is_pos:
+        # Group consecutive trading day frames by expiry cycle and hold across the expiry!
+        by_exp: dict[str, list[tuple[str, pd.DataFrame]]] = defaultdict(list)
+        for t_str, exp, g in day_frames:
+            by_exp[exp].append((t_str, g))
+        for exp in sorted(by_exp.keys()):
+            items = sorted(by_exp[exp], key=lambda x: x[0])
+            if not items:
+                continue
+            entry_d = items[0][0]
+            eff_lot = historical_lot_size(sym, entry_d) if use_historical_lot_size else ls
+            merged_df = pd.concat([g for _d, g in items], ignore_index=True)
+            res = simulate_session(
+                day_df=merged_df,
+                trading_date=entry_d,
+                expiry_date=exp,
+                legs_cfg=legs_cfg,
+                entry_time=entry_time,
+                exit_time=exit_time,
+                step=step,
+                strike_round_to=strike_round_to,
+                lot_size=eff_lot,
+                move_sl_to_cost=move_sl_to_cost,
+                reentry_mode=reentry_mode,
+                max_reentries=max_reentries,
+                wt_pct=wt_pct,
+                wt_dir=wt_dir,
+                orb_end_time=orb_end_time,
+                orb_dir=orb_dir,
+                combined_sl_rs=combined_sl_rs,
+                combined_target_rs=combined_target_rs,
+                combined_sl_pct=combined_sl_pct,
+                port_trail_mode=port_trail_mode,
+                port_trail_trigger_rs=port_trail_trigger_rs,
+                port_trail_step_rs=port_trail_step_rs,
+                port_trail_trigger_pct=port_trail_trigger_pct,
+                port_trail_floor_pct=port_trail_floor_pct,
+                slippage_pct=slippage_pct,
+                charges_per_leg_rs=charges_per_leg_rs,
+                is_positional=True,
+            )
+            if res is not None:
+                sessions.append(res)
+    else:
+        for t_str, exp, g in day_frames:
+            eff_lot = historical_lot_size(sym, t_str) if use_historical_lot_size else ls
+            res = simulate_session(
+                day_df=g,
+                trading_date=t_str,
+                expiry_date=exp,
+                legs_cfg=legs_cfg,
+                entry_time=entry_time,
+                exit_time=exit_time,
+                step=step,
+                strike_round_to=strike_round_to,
+                lot_size=eff_lot,
+                move_sl_to_cost=move_sl_to_cost,
+                reentry_mode=reentry_mode,
+                max_reentries=max_reentries,
+                wt_pct=wt_pct,
+                wt_dir=wt_dir,
+                orb_end_time=orb_end_time,
+                orb_dir=orb_dir,
+                combined_sl_rs=combined_sl_rs,
+                combined_target_rs=combined_target_rs,
+                combined_sl_pct=combined_sl_pct,
+                port_trail_mode=port_trail_mode,
+                port_trail_trigger_rs=port_trail_trigger_rs,
+                port_trail_step_rs=port_trail_step_rs,
+                port_trail_trigger_pct=port_trail_trigger_pct,
+                port_trail_floor_pct=port_trail_floor_pct,
+                slippage_pct=slippage_pct,
+                charges_per_leg_rs=charges_per_leg_rs,
+                is_positional=False,
+            )
+            if res is not None:
+                sessions.append(res)
 
     if not sessions:
         return {
@@ -1218,7 +1316,7 @@ def save_stockmock_to_library(
     try:
         import tearsheet  # type: ignore
 
-        report = tearsheet.evaluate_and_log(
+        record = tearsheet.evaluate_experiment(
             strategy_id=strategy_id,
             title=title,
             daily_pnls=daily_pnls,
@@ -1227,13 +1325,17 @@ def save_stockmock_to_library(
             charges_rs=float(summary.get("total_charges_rs", 0.0)),
             params=params,
             notes="Saved from /ouroboros Options Backtest (StockMock-style UI)",
-            lab_dir=target_lab,
+        )
+        tearsheet.log_experiment(
+            record,
+            experiments_file=target_lab / "experiments.jsonl",
+            log_file=target_lab / "BACKTEST_LOG.md",
         )
         return {
             "saved": True,
             "strategy_id": strategy_id,
-            "score": report.get("score"),
-            "verdict": report.get("verdict"),
+            "score": record.get("score"),
+            "verdict": record.get("verdict"),
             "experiments_file": str(target_lab / "experiments.jsonl"),
         }
     except Exception as exc:

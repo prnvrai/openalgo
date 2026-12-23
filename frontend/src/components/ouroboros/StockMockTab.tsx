@@ -116,6 +116,7 @@ export default function StockMockTab() {
   const [endDate, setEndDate] = useState('2026-12-08')
   const [entryTime, setEntryTime] = useState('09:20')
   const [exitTime, setExitTime] = useState('15:15')
+  const [backtestMode, setBacktestMode] = useState<'intraday' | 'positional'>('intraday')
   const [slippagePct, setSlippagePct] = useState('0.5')
   const [chargesPerLeg, setChargesPerLeg] = useState('40')
   const [strikeRoundTo, setStrikeRoundTo] = useState('')
@@ -143,8 +144,11 @@ export default function StockMockTab() {
   const [combinedTgt, setCombinedTgt] = useState('')
   const [combinedSlPct, setCombinedSlPct] = useState('')
   const [useHistLots, setUseHistLots] = useState(true)
+  const [portTrailMode, setPortTrailMode] = useState<'RS' | 'PCT'>('RS')
   const [portTrailTrig, setPortTrailTrig] = useState('')
   const [portTrailStep, setPortTrailStep] = useState('')
+  const [portTrailTrigPct, setPortTrailTrigPct] = useState('')
+  const [portTrailFloorPct, setPortTrailFloorPct] = useState('')
 
   const [legs, setLegs] = useState<StockMockLegInput[]>(PRESETS.straddle.legs)
   const [loading, setLoading] = useState(false)
@@ -215,6 +219,7 @@ export default function StockMockTab() {
       const res = await runStockMockBacktest({
         ...buildCommonPayload(),
         entry_time: entryTime,
+        backtest_mode: backtestMode,
         wt_pct: wtPct ? Number(wtPct) : null,
         wt_dir: wtDir,
         orb_end_time: orbDir !== 'NONE' && orbEndTime ? orbEndTime : null,
@@ -223,8 +228,11 @@ export default function StockMockTab() {
         combined_target_rs: combinedTgt ? Number(combinedTgt) : null,
         combined_sl_pct: combinedSlPct ? Number(combinedSlPct) : null,
         use_historical_lot_size: useHistLots,
-        port_trail_trigger_rs: portTrailTrig ? Number(portTrailTrig) : null,
-        port_trail_step_rs: portTrailStep ? Number(portTrailStep) : null,
+        port_trail_mode: portTrailMode,
+        port_trail_trigger_rs: portTrailMode === 'RS' && portTrailTrig ? Number(portTrailTrig) : null,
+        port_trail_step_rs: portTrailMode === 'RS' && portTrailStep ? Number(portTrailStep) : null,
+        port_trail_trigger_pct: portTrailMode === 'PCT' && portTrailTrigPct ? Number(portTrailTrigPct) : null,
+        port_trail_floor_pct: portTrailMode === 'PCT' && portTrailFloorPct ? Number(portTrailFloorPct) : null,
       })
       setResult(res)
       if (res.error) setError(res.error)
@@ -451,11 +459,27 @@ export default function StockMockTab() {
                 </div>
               </label>
               <label className="space-y-1">
-                <span className="text-muted-foreground">Port Trail Trig/Step ₹</span>
-                <div className="flex gap-1">
-                  <input placeholder="Trig" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailTrig} onChange={(e) => setPortTrailTrig(e.target.value)} />
-                  <input placeholder="Step" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailStep} onChange={(e) => setPortTrailStep(e.target.value)} />
+                <div className="flex items-center justify-between text-muted-foreground">
+                  <span>Port Trail</span>
+                  <button
+                    type="button"
+                    className="text-[10px] underline hover:text-foreground"
+                    onClick={() => setPortTrailMode(portTrailMode === 'RS' ? 'PCT' : 'RS')}
+                  >
+                    {portTrailMode === 'RS' ? '₹ Mode' : '% Mode'}
+                  </button>
                 </div>
+                {portTrailMode === 'RS' ? (
+                  <div className="flex gap-1">
+                    <input placeholder="Trig₹" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailTrig} onChange={(e) => setPortTrailTrig(e.target.value)} />
+                    <input placeholder="Step₹" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailStep} onChange={(e) => setPortTrailStep(e.target.value)} />
+                  </div>
+                ) : (
+                  <div className="flex gap-1">
+                    <input placeholder="Trig%" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailTrigPct} onChange={(e) => setPortTrailTrigPct(e.target.value)} />
+                    <input placeholder="Lock%" className="w-1/2 h-8 rounded border border-border bg-background px-1.5" value={portTrailFloorPct} onChange={(e) => setPortTrailFloorPct(e.target.value)} />
+                  </div>
+                )}
               </label>
             </div>
           </div>
@@ -557,13 +581,28 @@ export default function StockMockTab() {
                     value={leg.tgt_pct ?? ''}
                     onChange={(e) => setLegs(legs.map((l, idx) => (idx === i ? { ...l, tgt_pct: e.target.value ? Number(e.target.value) : null } : l)))}
                   />
-                  <input
-                    type="number"
-                    placeholder="Off"
-                    className="h-8 rounded border border-border bg-background px-2"
-                    value={leg.trail_pct ?? ''}
-                    onChange={(e) => setLegs(legs.map((l, idx) => (idx === i ? { ...l, trail_pct: e.target.value ? Number(e.target.value) : null } : l)))}
-                  />
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      placeholder="Off"
+                      className="w-2/3 h-8 rounded border border-border bg-background px-1.5"
+                      value={(leg.trail_mode === 'PTS' ? leg.trail_pts : leg.trail_pct) ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : null
+                        setLegs(legs.map((l, idx) => (idx === i ? (l.trail_mode === 'PTS' ? { ...l, trail_pts: val, trail_pct: null } : { ...l, trail_pct: val, trail_pts: null }) : l)))
+                      }}
+                    />
+                    <button
+                      type="button"
+                      title="Toggle Leg TSL between % and ₹ pts"
+                      className="w-1/3 h-8 rounded border border-border bg-muted px-1 text-[10px] font-medium"
+                      onClick={() =>
+                        setLegs(legs.map((l, idx) => (idx === i ? { ...l, trail_mode: l.trail_mode === 'PTS' ? 'PCT' : 'PTS', trail_pct: null, trail_pts: null } : l)))
+                      }
+                    >
+                      {leg.trail_mode === 'PTS' ? '₹' : '%'}
+                    </button>
+                  </div>
                   <Button size="sm" variant="outline" onClick={() => setLegs(legs.filter((_, idx) => idx !== i))}>
                     Remove
                   </Button>
@@ -574,6 +613,22 @@ export default function StockMockTab() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="inline-flex rounded-md border border-border overflow-hidden">
+                <button
+                  type="button"
+                  className={`px-2.5 py-1 text-[11px] font-medium ${backtestMode === 'intraday' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
+                  onClick={() => setBacktestMode('intraday')}
+                >
+                  Intraday
+                </button>
+                <button
+                  type="button"
+                  className={`px-2.5 py-1 text-[11px] font-medium ${backtestMode === 'positional' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'}`}
+                  onClick={() => setBacktestMode('positional')}
+                >
+                  Positional
+                </button>
+              </div>
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={moveToCost} onChange={(e) => setMoveToCost(e.target.checked)} />
                 Move SL to Cost on hit
