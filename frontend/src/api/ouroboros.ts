@@ -274,3 +274,71 @@ export async function fetchBacktests(): Promise<BacktestsResponse> {
   const res = await webClient.get<{ status: string; data: BacktestsResponse }>('/api/ouroboros/backtests')
   return res.data.data
 }
+
+export interface MarketMoodComponent {
+  key: string
+  label: string
+  description: string
+  weight_pct: number
+  score: number | null
+  zone: string | null
+  raw_value: number | null
+  raw_unit: string
+}
+
+export interface MarketMoodZoneHorizon {
+  avg_return_pct: number | null
+  win_rate_pct: number | null
+  n: number
+}
+
+export interface MarketMoodZoneReturn {
+  zone: string
+  range: string
+  color: string
+  days: number
+  pct_of_time: number
+  horizons: Record<'1M' | '3M' | '6M' | '12M', MarketMoodZoneHorizon>
+}
+
+export interface MarketMoodHistoryPoint {
+  date: string
+  mmi: number | null
+  nifty: number | null
+  vix: number | null
+  zone: string | null
+}
+
+export interface MarketMoodResponse {
+  has_data: boolean
+  source: string
+  lake_root?: string
+  cache_path?: string
+  generated_at?: string
+  message?: string
+  date_range?: { start: string; end: string; sessions: number }
+  current?: {
+    date: string
+    score: number | null
+    zone: string | null
+    nifty_close: number | null
+    vix_close: number | null
+    change_1d: number | null
+    change_1w: number | null
+    change_1m: number | null
+  }
+  components: MarketMoodComponent[]
+  zone_returns: MarketMoodZoneReturn[]
+  history: MarketMoodHistoryPoint[]
+}
+
+export async function fetchMarketMood(lookbackDays = 756, refresh = false): Promise<MarketMoodResponse> {
+  const q = new URLSearchParams({
+    lookback_days: String(lookbackDays),
+    refresh: refresh ? '1' : '0',
+  })
+  const res = await webClient.get<{ status: string; data: MarketMoodResponse }>(
+    `/api/ouroboros/market-mood?${q.toString()}`,
+  )
+  return res.data.data
+}

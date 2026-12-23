@@ -13,6 +13,7 @@ from services.ouroboros_execution_guard import (
     compute_strategy_correlation,
     optimize_strategy_multipliers,
 )
+from services.ouroboros_mmi import get_market_mood
 from services.ouroboros_multiacct import check_algomirror_health
 from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
 from services.ouroboros_safety import (
@@ -266,6 +267,22 @@ def copy_trading_status():
         ),
         200,
     )
+
+
+@ouroboros_bp.route("/market-mood", methods=["GET"])
+@check_session_validity
+def market_mood():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    lookback = request.args.get("lookback_days", "756")
+    try:
+        lookback_days = max(30, min(2000, int(lookback)))
+    except ValueError:
+        lookback_days = 756
+    force_refresh = request.args.get("refresh", "0").lower() in ("1", "true", "yes")
+    res = get_market_mood(lookback_days=lookback_days, force_refresh=force_refresh)
+    return jsonify({"status": "success", "data": res}), 200
 
 
 @ouroboros_bp.route("/safety/status", methods=["GET"])

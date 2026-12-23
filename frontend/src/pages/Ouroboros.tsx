@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Compass, Database, FlaskConical, Library, LineChart, ShieldCheck, Users } from 'lucide-react'
+import { BarChart3, Compass, Database, FlaskConical, Gauge, Library, LineChart, ShieldCheck, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   fetchBacktests,
   fetchCopyTradingStatus,
   fetchIndexSheet,
+  fetchMarketMood,
   fetchOptionsCoverage,
   fetchOverview,
   fetchPortfolioLab,
@@ -15,6 +16,8 @@ import {
   type BacktestsResponse,
   type CopyTradingStatus,
   type IndexSheetRow,
+  type MarketMoodHistoryPoint,
+  type MarketMoodResponse,
   type OptionsCoverageItem,
   type OuroborosOverview,
   type PortfolioLabResponse,
@@ -24,10 +27,11 @@ import {
   type WorkbenchResult,
 } from '@/api/ouroboros'
 
-type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'backtests' | 'copy-trading'
+type TabKey = 'overview' | 'mmi' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'backtests' | 'copy-trading'
 
 const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'overview', label: 'Data Lake & Trust', icon: Database },
+  { key: 'mmi', label: 'Market Mood', icon: Gauge },
   { key: 'index-sheet', label: 'Index Sheet & Regime', icon: LineChart },
   { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
   { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
@@ -57,6 +61,108 @@ function SparkSvg({ values, stroke }: { values: number[]; stroke: string }) {
   )
 }
 
+function mmiZoneColor(score: number | null | undefined): string {
+  if (score == null) return '#94a3b8'
+  if (score < 20) return '#ef4444'
+  if (score < 40) return '#f97316'
+  if (score < 60) return '#eab308'
+  if (score < 80) return '#84cc16'
+  return '#22c55e'
+}
+
+function MmiGauge({ score, zone }: { score: number | null; zone: string | null }) {
+  const s = score == null ? 50 : Math.max(0, Math.min(100, score))
+  const cx = 140
+  const cy = 128
+  const r = 98
+  const pt = (pct: number, radius = r) => {
+    const angle = Math.PI - (pct / 100) * Math.PI
+    return { x: cx + radius * Math.cos(angle), y: cy - radius * Math.sin(angle) }
+  }
+  const arc = (startPct: number, endPct: number, color: string) => {
+    const p1 = pt(startPct)
+    const p2 = pt(endPct)
+    return (
+      <path
+        key={`${startPct}-${endPct}`}
+        d={`M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} A ${r} ${r} 0 0 1 ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`}
+        fill="none"
+        stroke={color}
+        strokeWidth="18"
+        strokeLinecap="butt"
+      />
+    )
+  }
+  const needleTip = pt(s, r - 18)
+  const zoneCol = mmiZoneColor(score)
+  return (
+    <div className="flex flex-col items-center">
+      <svg viewBox="0 0 280 155" className="w-full max-w-[300px]">
+        {arc(0, 20, '#ef4444')}
+        {arc(20, 40, '#f97316')}
+        {arc(40, 60, '#eab308')}
+        {arc(60, 80, '#84cc16')}
+        {arc(80, 100, '#22c55e')}
+        <line x1={cx} y1={cy} x2={needleTip.x} y2={needleTip.y} stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" />
+        <circle cx={cx} cy={cy} r="6" fill="currentColor" />
+        <text x="32" y="146" className="fill-muted-foreground text-[10px]">0</text>
+        <text x="134" y="18" className="fill-muted-foreground text-[10px]">50</text>
+        <text x="236" y="146" className="fill-muted-foreground text-[10px]">100</text>
+      </svg>
+      <div className="text-4xl font-bold tabular-nums tracking-tight -mt-2" style={{ color: zoneCol }}>
+        {score != null ? score.toFixed(1) : '—'}
+      </div>
+      <div className="text-sm font-semibold mt-0.5" style={{ color: zoneCol }}>
+        {zone ?? 'Unavailable'}
+      </div>
+    </div>
+  )
+}
+
+function MmiOverlayChart({ points }: { points: MarketMoodHistoryPoint[] }) {
+  const valid = points.filter((p) => p.mmi != null && p.nifty != null)
+  if (valid.length < 2) return <div className="text-xs text-muted-foreground py-8 text-center">Not enough history to plot.</div>
+  const w = 720
+  const h = 210
+  const padL = 38
+  const padR = 52
+  const padT = 12
+  const padB = 24
+  const plotW = w - padL - padR
+  const plotH = h - padT - padB
+
+  const nifties = valid.map((p) => p.nifty as number)
+  const nMin = Math.min(...nifties)
+  const nMax = Math.max(...nifties)
+  const nSpan = nMax - nMin || 1
+
+  const xOf = (i: number) => padL + (i / (valid.length - 1)) * plotW
+  const yMmi = (v: number) => padT + (1 - v / 100) * plotH
+  const yNifty = (v: number) => padT + (1 - (v - nMin) / nSpan) * plotH
+
+  const mmiPts = valid.map((p, i) => `${xOf(i).toFixed(1)},${yMmi(p.mmi as number).toFixed(1)}`).join(' ')
+  const niftyPts = valid.map((p, i) => `${xOf(i).toFixed(1)},${yNifty(p.nifty as number).toFixed(1)}`).join(' ')
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-56 overflow-visible">
+      <rect x={padL} y={yMmi(100)} width={plotW} height={yMmi(80) - yMmi(100)} fill="#22c55e" opacity="0.07" />
+      <rect x={padL} y={yMmi(20)} width={plotW} height={yMmi(0) - yMmi(20)} fill="#ef4444" opacity="0.07" />
+      {[0, 20, 40, 60, 80, 100].map((lvl) => (
+        <g key={lvl}>
+          <line x1={padL} x2={w - padR} y1={yMmi(lvl)} y2={yMmi(lvl)} stroke="currentColor" opacity="0.1" strokeDasharray={lvl === 50 ? '4 4' : undefined} />
+          <text x={padL - 6} y={yMmi(lvl) + 3} textAnchor="end" className="fill-muted-foreground text-[10px]">{lvl}</text>
+        </g>
+      ))}
+      <polyline fill="none" stroke="#94a3b8" strokeWidth="1.5" opacity="0.85" points={niftyPts} />
+      <polyline fill="none" stroke="#3b82f6" strokeWidth="2" points={mmiPts} />
+      <text x={w - padR + 6} y={padT + 8} className="fill-muted-foreground text-[10px]">{Math.round(nMax).toLocaleString()}</text>
+      <text x={w - padR + 6} y={padT + plotH} className="fill-muted-foreground text-[10px]">{Math.round(nMin).toLocaleString()}</text>
+      <text x={padL} y={h - 6} className="fill-muted-foreground text-[10px]">{valid[0].date}</text>
+      <text x={w - padR} y={h - 6} textAnchor="end" className="fill-muted-foreground text-[10px]">{valid[valid.length - 1].date}</text>
+    </svg>
+  )
+}
+
 export default function Ouroboros() {
   const [tab, setTab] = useState<TabKey>('overview')
   const [overview, setOverview] = useState<OuroborosOverview | null>(null)
@@ -82,6 +188,8 @@ export default function Ouroboros() {
   const [backtests, setBacktests] = useState<BacktestsResponse | null>(null)
   const [selectedBt, setSelectedBt] = useState<BacktestExperiment | null>(null)
   const [verdictFilter, setVerdictFilter] = useState<'ALL' | 'PROMOTE' | 'REVIEW' | 'REJECT'>('ALL')
+  const [mmi, setMmi] = useState<MarketMoodResponse | null>(null)
+  const [mmiLookback, setMmiLookback] = useState<number>(756)
 
   useEffect(() => {
     let active = true
@@ -90,6 +198,12 @@ export default function Ouroboros() {
       setLoading(true)
       fetchOverview()
         .then((d) => active && setOverview(d))
+        .catch((e) => active && setError(String(e)))
+        .finally(() => active && setLoading(false))
+    } else if (tab === 'mmi') {
+      setLoading(true)
+      fetchMarketMood(mmiLookback, false)
+        .then((d) => active && setMmi(d))
         .catch((e) => active && setError(String(e)))
         .finally(() => active && setLoading(false))
     } else if (tab === 'index-sheet') {
@@ -112,7 +226,7 @@ export default function Ouroboros() {
     return () => {
       active = false
     }
-  }, [tab, symbol, overview, coverage.length])
+  }, [tab, symbol, mmiLookback, overview, coverage.length])
 
   const handleEvaluate = async () => {
     setLoading(true)
@@ -278,6 +392,214 @@ export default function Ouroboros() {
               </div>
             </CardContent>
           </Card>
+        </div>
+      )}
+
+      {tab === 'mmi' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-semibold">Ouroboros Market Mood Index</h2>
+              <p className="text-xs text-muted-foreground">
+                Native 6-factor sentiment composite computed from your DuckDB EOD lake (no external scraping).
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {([
+                { label: '6M', days: 126 },
+                { label: '1Y', days: 252 },
+                { label: '3Y', days: 756 },
+                { label: '5Y', days: 1260 },
+              ] as const).map((opt) => (
+                <Button
+                  key={opt.label}
+                  size="sm"
+                  variant={mmiLookback === opt.days ? 'default' : 'outline'}
+                  onClick={() => setMmiLookback(opt.days)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  setLoading(true)
+                  setError(null)
+                  try {
+                    const fresh = await fetchMarketMood(mmiLookback, true)
+                    setMmi(fresh)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setLoading(false)
+                  }
+                }}
+              >
+                Refresh
+              </Button>
+            </div>
+          </div>
+
+          {!mmi && loading && (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">Computing Market Mood from EOD lake…</CardContent>
+            </Card>
+          )}
+
+          {mmi && !mmi.has_data && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Market Mood Unavailable</CardTitle>
+                <CardDescription>{mmi.message ?? 'No cached snapshot or local EOD lake found.'}</CardDescription>
+              </CardHeader>
+            </Card>
+          )}
+
+          {mmi && mmi.has_data && mmi.current && (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <Card className="lg:col-span-1">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">Current Mood</CardTitle>
+                    <CardDescription>As of {mmi.current.date}</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <MmiGauge score={mmi.current.score} zone={mmi.current.zone} />
+                    <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                      {[
+                        { label: '1D', val: mmi.current.change_1d },
+                        { label: '1W', val: mmi.current.change_1w },
+                        { label: '1M', val: mmi.current.change_1m },
+                      ].map((d) => (
+                        <div key={d.label} className="rounded-md border border-border py-1.5 px-2">
+                          <div className="text-muted-foreground">{d.label}</div>
+                          <div
+                            className={`font-semibold tabular-nums ${
+                              d.val == null ? '' : d.val >= 0 ? 'text-emerald-500' : 'text-red-500'
+                            }`}
+                          >
+                            {d.val == null ? '—' : `${d.val >= 0 ? '+' : ''}${d.val.toFixed(1)}`}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex justify-between text-xs text-muted-foreground border-t border-border pt-2">
+                      <span>Nifty 50: <strong className="text-foreground tabular-nums">{mmi.current.nifty_close?.toLocaleString() ?? '—'}</strong></span>
+                      <span>India VIX: <strong className="text-foreground tabular-nums">{mmi.current.vix_close?.toFixed(2) ?? '—'}</strong></span>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                <Card className="lg:col-span-2">
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">MMI vs Nifty 50 History</CardTitle>
+                    <CardDescription>
+                      Blue line = Market Mood (left 0–100) · Gray line = Nifty 50 close (right axis)
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <MmiOverlayChart points={mmi.history} />
+                  </CardContent>
+                </Card>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {mmi.components.map((c) => {
+                  const col = mmiZoneColor(c.score)
+                  return (
+                    <Card key={c.key}>
+                      <CardContent className="pt-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-medium text-sm">{c.label}</div>
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {c.weight_pct}% wt
+                          </span>
+                        </div>
+                        <div className="flex items-baseline justify-between">
+                          <span className="text-2xl font-bold tabular-nums" style={{ color: col }}>
+                            {c.score != null ? c.score.toFixed(1) : '—'}
+                          </span>
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {c.raw_value != null ? `${c.raw_value} ${c.raw_unit}` : 'No data'}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{ width: `${Math.max(0, Math.min(100, c.score ?? 0))}%`, backgroundColor: col }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">{c.description}</p>
+                      </CardContent>
+                    </Card>
+                  )
+                })}
+              </div>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">Historical Forward Nifty 50 Returns by Zone</CardTitle>
+                  <CardDescription>
+                    {mmi.date_range
+                      ? `Computed across ${mmi.date_range.sessions.toLocaleString()} sessions (${mmi.date_range.start} → ${mmi.date_range.end})`
+                      : 'Historical sample'}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-left text-muted-foreground">
+                        <th className="py-2 pr-3">Zone</th>
+                        <th className="py-2 px-2">Range</th>
+                        <th className="py-2 px-2 text-right">Days</th>
+                        <th className="py-2 px-2 text-right">1M Avg</th>
+                        <th className="py-2 px-2 text-right">3M Avg</th>
+                        <th className="py-2 px-2 text-right">6M Avg</th>
+                        <th className="py-2 px-2 text-right">12M Avg</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mmi.zone_returns.map((z) => (
+                        <tr key={z.zone} className="border-b border-border/50 last:border-0">
+                          <td className="py-2 pr-3 font-medium">
+                            <span className="inline-block h-2 w-2 rounded-full mr-2" style={{ backgroundColor: z.color }} />
+                            {z.zone}
+                          </td>
+                          <td className="py-2 px-2 text-muted-foreground tabular-nums">{z.range}</td>
+                          <td className="py-2 px-2 text-right tabular-nums">{z.days} ({z.pct_of_time}%)</td>
+                          {(['1M', '3M', '6M', '12M'] as const).map((hKey) => {
+                            const h = z.horizons[hKey]
+                            const v = h?.avg_return_pct
+                            return (
+                              <td key={hKey} className="py-2 px-2 text-right tabular-nums">
+                                {v == null ? (
+                                  <span className="text-muted-foreground">—</span>
+                                ) : (
+                                  <div>
+                                    <span className={v >= 0 ? 'text-emerald-500 font-medium' : 'text-red-500 font-medium'}>
+                                      {v >= 0 ? '+' : ''}{v.toFixed(2)}%
+                                    </span>
+                                    <div className="text-[10px] text-muted-foreground">
+                                      win {h.win_rate_pct?.toFixed(0)}% (n={h.n})
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </CardContent>
+              </Card>
+
+              <div className="text-[11px] text-muted-foreground text-right">
+                Source: {mmi.source} · Latest session: {mmi.current.date} · Contrarian research indicator only (not trade advice)
+              </div>
+            </>
+          )}
         </div>
       )}
 
