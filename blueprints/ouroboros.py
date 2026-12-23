@@ -9,6 +9,7 @@ from services.ouroboros_execution_guard import (
     compute_strategy_correlation,
     optimize_strategy_multipliers,
 )
+from services.ouroboros_multiacct import check_algomirror_health
 from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
 from services.ouroboros_safety import (
     AggregateRMS,
@@ -190,6 +191,34 @@ def quant_portfolio_lab():
                     "tearsheet": tearsheet,
                     "portfolio_opt": portfolio_opt,
                     "skip_report": raw["skip_report"],
+                },
+            }
+        ),
+        200,
+    )
+
+
+@ouroboros_bp.route("/copy-trading/status", methods=["GET"])
+@check_session_validity
+def copy_trading_status():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    am = check_algomirror_health()
+    store = OrderIdempotencyStore()
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "data": {
+                    "algomirror": am,
+                    "broadcaster": {
+                        "ready": True,
+                        "default_dry_run": True,
+                        "idempotency_intents_count": store.count_intents(),
+                        "module": "services/ouroboros_multiacct.py",
+                    },
+                    "safety_note": "Route each account/signal through either AlgoMirror OR the built-in broadcaster — never both at once.",
                 },
             }
         ),

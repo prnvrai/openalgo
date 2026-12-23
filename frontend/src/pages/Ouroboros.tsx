@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Compass, Database, FlaskConical, LineChart, ShieldCheck } from 'lucide-react'
+import { BarChart3, Compass, Database, FlaskConical, LineChart, ShieldCheck, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
+  fetchCopyTradingStatus,
   fetchIndexSheet,
   fetchOptionsCoverage,
   fetchOverview,
   fetchPortfolioLab,
   queryOptionsBars,
   runWorkbenchEvaluate,
+  type CopyTradingStatus,
   type IndexSheetRow,
   type OptionsCoverageItem,
   type OuroborosOverview,
@@ -19,7 +21,7 @@ import {
   type WorkbenchResult,
 } from '@/api/ouroboros'
 
-type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab'
+type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'copy-trading'
 
 const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'overview', label: 'Data Lake & Trust', icon: Database },
@@ -27,6 +29,7 @@ const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
   { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
   { key: 'quant-lab', label: 'Portfolio & Quant Lab', icon: BarChart3 },
+  { key: 'copy-trading', label: 'Copy Trading', icon: Users },
 ]
 
 function SparkSvg({ values, stroke }: { values: number[]; stroke: string }) {
@@ -71,6 +74,7 @@ export default function Ouroboros() {
   const [tearsheet, setTearsheet] = useState<QuantTearsheetResult | null>(null)
   const [portfolioOpt, setPortfolioOpt] = useState<PortfolioOptimizeResult | null>(null)
   const [skipReport, setSkipReport] = useState<SkipReportResult | null>(null)
+  const [copyStatus, setCopyStatus] = useState<CopyTradingStatus | null>(null)
 
   useEffect(() => {
     let active = true
@@ -581,6 +585,74 @@ export default function Ouroboros() {
                 ))}
               </CardContent>
             </Card>
+          )}
+        </div>
+      )}
+
+      {tab === 'copy-trading' && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Multi-Account & Copy Trading</CardTitle>
+              <CardDescription>
+                Use either standalone AlgoMirror (full multi-account portal) OR the built-in broadcaster (lightweight parallel fan-out). Never route the same account/signal through both at once.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex items-center gap-3">
+              <Button
+                size="sm"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true)
+                  setError(null)
+                  try {
+                    const st = await fetchCopyTradingStatus()
+                    setCopyStatus(st)
+                  } catch (e) {
+                    setError(String(e))
+                  } finally {
+                    setLoading(false)
+                  }
+                }}
+              >
+                Check Status
+              </Button>
+            </CardContent>
+          </Card>
+
+          {copyStatus && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">Option 1: AlgoMirror (Standalone)</CardTitle>
+                  <CardDescription>
+                    Status: {copyStatus.algomirror.reachable ? 'Online' : 'Offline (start wsgi.py on port 8000)'}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs">
+                  <div className="font-mono text-muted-foreground">{copyStatus.algomirror.url}</div>
+                  <a
+                    href={copyStatus.algomirror.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium hover:bg-accent"
+                  >
+                    Open AlgoMirror
+                  </a>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-sm">Option 2: Built-In Broadcaster</CardTitle>
+                  <CardDescription>
+                    Ready ({copyStatus.broadcaster.default_dry_run ? 'dry-run default' : 'live'}) · Idempotency records: {copyStatus.broadcaster.idempotency_intents_count}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="text-xs font-mono text-muted-foreground">
+                  {copyStatus.broadcaster.module}
+                </CardContent>
+              </Card>
+            </div>
           )}
         </div>
       )}

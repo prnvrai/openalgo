@@ -201,3 +201,16 @@ export async function fetchPortfolioLab(params: {
   )
   return res.data.data
 }
+
+export interface CopyTradingStatus {
+  algomirror: { url: string; reachable: boolean; http_status?: number; error?: string }
+  broadcaster: { ready: boolean; default_dry_run: boolean; idempotency_intents_count: number; module: string }
+  safety_note: string
+}
+
+export async function fetchCopyTradingStatus(): Promise<CopyTradingStatus> {
+  const res = await webClient.get<{ status: string; data: CopyTradingStatus }>(
+    '/api/ouroboros/copy-trading/status',
+  )
+  return res.data.data
+}
