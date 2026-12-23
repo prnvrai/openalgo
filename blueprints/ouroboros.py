@@ -21,7 +21,12 @@ from services.ouroboros_options_analytics import (
     get_gex_snapshot,
     list_strategy_templates,
 )
-from services.ouroboros_stockmock import get_stockmock_meta, run_stockmock_backtest
+from services.ouroboros_stockmock import (
+    get_stockmock_meta,
+    run_stockmock_backtest,
+    run_stockmock_heatmap,
+    save_stockmock_to_library,
+)
 from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
 from services.ouroboros_safety import (
     AggregateRMS,
@@ -368,13 +373,73 @@ def options_stockmock_run():
         legs=body.get("legs") or None,
         weekdays=body.get("weekdays") or None,
         expiry_only=bool(body.get("expiry_only", False)),
+        min_dte=int(body["min_dte"]) if body.get("min_dte") not in (None, "") else None,
         max_dte=int(body["max_dte"]) if body.get("max_dte") not in (None, "") else None,
+        strike_round_to=float(body["strike_round_to"]) if body.get("strike_round_to") not in (None, "") else None,
+        ema_period=int(body["ema_period"]) if body.get("ema_period") not in (None, "") else None,
+        ema_condition=str(body.get("ema_condition", "OFF")),
+        vix_min=float(body["vix_min"]) if body.get("vix_min") not in (None, "") else None,
+        vix_max=float(body["vix_max"]) if body.get("vix_max") not in (None, "") else None,
+        mmi_zones=body.get("mmi_zones") or None,
         move_sl_to_cost=bool(body.get("move_sl_to_cost", False)),
+        reentry_mode=str(body.get("reentry_mode", "NONE")),
+        max_reentries=int(body.get("max_reentries", 0) or 0),
+        wt_pct=float(body["wt_pct"]) if body.get("wt_pct") not in (None, "") else None,
+        wt_dir=str(body.get("wt_dir", "UP")),
+        orb_end_time=str(body["orb_end_time"]) if body.get("orb_end_time") not in (None, "") else None,
+        orb_dir=str(body.get("orb_dir", "NONE")),
         combined_sl_rs=float(body["combined_sl_rs"]) if body.get("combined_sl_rs") not in (None, "") else None,
         combined_target_rs=float(body["combined_target_rs"]) if body.get("combined_target_rs") not in (None, "") else None,
+        port_trail_trigger_rs=float(body["port_trail_trigger_rs"]) if body.get("port_trail_trigger_rs") not in (None, "") else None,
+        port_trail_step_rs=float(body["port_trail_step_rs"]) if body.get("port_trail_step_rs") not in (None, "") else None,
         slippage_pct=float(body.get("slippage_pct", 0.5)),
         charges_per_leg_rs=float(body.get("charges_per_leg_rs", 40.0)),
         lot_size=int(body["lot_size"]) if body.get("lot_size") not in (None, "") else None,
+    )
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/options/stockmock/heatmap", methods=["POST"])
+@check_session_validity
+def options_stockmock_heatmap():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = run_stockmock_heatmap(
+        underlying=str(body.get("underlying", "NIFTY")),
+        start_date=str(body.get("start_date", "2026-06-01")),
+        end_date=str(body.get("end_date", "2026-12-08")),
+        exit_time=str(body.get("exit_time", "15:15")),
+        legs=body.get("legs") or None,
+        entry_times=body.get("entry_times") or None,
+        sl_pcts=body.get("sl_pcts") or None,
+        strike_round_to=float(body["strike_round_to"]) if body.get("strike_round_to") not in (None, "") else None,
+        weekdays=body.get("weekdays") or None,
+        expiry_only=bool(body.get("expiry_only", False)),
+        ema_period=int(body["ema_period"]) if body.get("ema_period") not in (None, "") else None,
+        ema_condition=str(body.get("ema_condition", "OFF")),
+        move_sl_to_cost=bool(body.get("move_sl_to_cost", False)),
+        reentry_mode=str(body.get("reentry_mode", "NONE")),
+        max_reentries=int(body.get("max_reentries", 0) or 0),
+        slippage_pct=float(body.get("slippage_pct", 0.5)),
+        charges_per_leg_rs=float(body.get("charges_per_leg_rs", 40.0)),
+    )
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/options/stockmock/save", methods=["POST"])
+@check_session_validity
+def options_stockmock_save():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = save_stockmock_to_library(
+        title=str(body.get("title", "StockMock Strategy")),
+        backtest_result=body.get("backtest_result") or {},
+        initial_capital_rs=float(body.get("initial_capital_rs", 500_000.0)),
+        num_tests=int(body.get("num_tests", 1)),
     )
     return jsonify({"status": "success", "data": res}), 200
 

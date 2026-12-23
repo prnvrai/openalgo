@@ -461,10 +461,43 @@ export interface StockMockMetaItem {
 export interface StockMockLegInput {
   action: 'BUY' | 'SELL'
   option_type: 'CE' | 'PE'
+  strike_mode?: 'offset' | 'closest_premium' | 'straddle_width'
   strike_offset: number
+  target_premium?: number | null
+  straddle_width_mult?: number | null
   lots: number
   sl_pct: number | null
   tgt_pct: number | null
+  trail_pct?: number | null
+}
+
+export interface StockMockHeatmapCell {
+  entry_time: string
+  sl_pct: number
+  days: number
+  net_pnl_rs: number
+  win_rate_pct: number
+  max_drawdown_rs: number
+  return_to_dd: number | null
+  sharpe: number
+}
+
+export interface StockMockHeatmapResponse {
+  has_data: boolean
+  error?: string
+  entry_times?: string[]
+  sl_pcts?: number[]
+  sessions_loaded?: number
+  rows: { entry_time: string; cells: StockMockHeatmapCell[] }[]
+}
+
+export interface StockMockSaveResponse {
+  saved: boolean
+  error?: string
+  strategy_id?: string
+  score?: number
+  verdict?: string
+  experiments_file?: string
 }
 
 export interface StockMockTradeRow {
@@ -493,6 +526,8 @@ export interface StockMockResponse {
   has_data: boolean
   source?: string
   error?: string
+  skipped_by_regime?: number
+  params?: Record<string, unknown>
   summary: {
     total_days: number
     win_days?: number
@@ -557,14 +592,44 @@ export async function runStockMockBacktest(payload: {
   legs: StockMockLegInput[]
   weekdays?: string[]
   expiry_only?: boolean
+  min_dte?: number | null
   max_dte?: number | null
+  strike_round_to?: number | null
+  ema_period?: number | null
+  ema_condition?: 'OFF' | 'ABOVE' | 'BELOW'
+  vix_min?: number | null
+  vix_max?: number | null
+  mmi_zones?: string[]
   move_sl_to_cost?: boolean
+  reentry_mode?: 'NONE' | 'RE_COST' | 'RE_ASAP'
+  max_reentries?: number
+  wt_pct?: number | null
+  wt_dir?: 'UP' | 'DOWN'
+  orb_end_time?: string | null
+  orb_dir?: 'NONE' | 'HIGH' | 'LOW'
   combined_sl_rs?: number | null
   combined_target_rs?: number | null
+  port_trail_trigger_rs?: number | null
+  port_trail_step_rs?: number | null
   slippage_pct?: number
   charges_per_leg_rs?: number
   lot_size?: number
 }): Promise<StockMockResponse> {
   const res = await webClient.post<{ status: string; data: StockMockResponse }>('/api/ouroboros/options/stockmock', payload)
+  return res.data.data
+}
+
+export async function runStockMockHeatmap(payload: Record<string, unknown>): Promise<StockMockHeatmapResponse> {
+  const res = await webClient.post<{ status: string; data: StockMockHeatmapResponse }>('/api/ouroboros/options/stockmock/heatmap', payload)
+  return res.data.data
+}
+
+export async function saveStockMockRun(payload: {
+  title: string
+  backtest_result: StockMockResponse
+  initial_capital_rs?: number
+  num_tests?: number
+}): Promise<StockMockSaveResponse> {
+  const res = await webClient.post<{ status: string; data: StockMockSaveResponse }>('/api/ouroboros/options/stockmock/save', payload)
   return res.data.data
 }
