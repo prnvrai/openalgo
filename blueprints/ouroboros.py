@@ -15,6 +15,13 @@ from services.ouroboros_execution_guard import (
 )
 from services.ouroboros_mmi import get_market_mood
 from services.ouroboros_multiacct import check_algomirror_health
+from services.ouroboros_options_analytics import (
+    analyze_multi_leg_payoff,
+    build_hedge_first_plan,
+    get_gex_snapshot,
+    list_strategy_templates,
+)
+from services.ouroboros_stockmock import get_stockmock_meta, run_stockmock_backtest
 from services.ouroboros_ops_digest import build_eod_leak_digest, check_morning_readiness
 from services.ouroboros_safety import (
     AggregateRMS,
@@ -282,6 +289,93 @@ def market_mood():
         lookback_days = 756
     force_refresh = request.args.get("refresh", "0").lower() in ("1", "true", "yes")
     res = get_market_mood(lookback_days=lookback_days, force_refresh=force_refresh)
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/options/gex", methods=["GET"])
+@check_session_validity
+def options_gex():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    underlying = request.args.get("underlying", "NIFTY")
+    expiry = request.args.get("expiry") or None
+    trading_date = request.args.get("trading_date") or None
+    res = get_gex_snapshot(underlying=underlying, expiry_date=expiry, trading_date=trading_date)
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/options/payoff", methods=["POST"])
+@check_session_validity
+def options_payoff():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = analyze_multi_leg_payoff(
+        spot=float(body.get("spot", 25000.0)),
+        expiry_days=float(body.get("expiry_days", 5.0)),
+        legs=body.get("legs") or [],
+        risk_free_rate=float(body.get("risk_free_rate", 0.065)),
+        combined_sl_rs=float(body["combined_sl_rs"]) if body.get("combined_sl_rs") not in (None, "") else None,
+        combined_target_rs=float(body["combined_target_rs"]) if body.get("combined_target_rs") not in (None, "") else None,
+        lot_size=int(body.get("lot_size", 75)),
+    )
+    return jsonify({"status": "success", "data": res}), 200
+
+
+@ouroboros_bp.route("/options/templates", methods=["GET"])
+@check_session_validity
+def options_templates():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    template_id = request.args.get("template_id")
+    if template_id:
+        plan = build_hedge_first_plan(
+            template_id=template_id,
+            spot=float(request.args.get("spot", "25000")),
+            step=float(request.args.get("step", "50")),
+            lots=int(request.args.get("lots", "1")),
+            lot_size=int(request.args.get("lot_size", "75")),
+        )
+        return jsonify({"status": "success", "data": plan}), 200
+    return jsonify({"status": "success", "data": {"templates": list_strategy_templates()}}), 200
+
+
+@ouroboros_bp.route("/options/stockmock/meta", methods=["GET"])
+@check_session_validity
+def options_stockmock_meta():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    return jsonify({"status": "success", "data": get_stockmock_meta()}), 200
+
+
+@ouroboros_bp.route("/options/stockmock", methods=["POST"])
+@check_session_validity
+def options_stockmock_run():
+    auth_err = _require_user()
+    if auth_err:
+        return auth_err
+    body = request.get_json(silent=True) or {}
+    res = run_stockmock_backtest(
+        underlying=str(body.get("underlying", "NIFTY")),
+        start_date=str(body.get("start_date", "2026-01-01")),
+        end_date=str(body.get("end_date", "2026-12-08")),
+        entry_time=str(body.get("entry_time", "09:20")),
+        exit_time=str(body.get("exit_time", "15:15")),
+        legs=body.get("legs") or None,
+        weekdays=body.get("weekdays") or None,
+        expiry_only=bool(body.get("expiry_only", False)),
+        max_dte=int(body["max_dte"]) if body.get("max_dte") not in (None, "") else None,
+        move_sl_to_cost=bool(body.get("move_sl_to_cost", False)),
+        combined_sl_rs=float(body["combined_sl_rs"]) if body.get("combined_sl_rs") not in (None, "") else None,
+        combined_target_rs=float(body["combined_target_rs"]) if body.get("combined_target_rs") not in (None, "") else None,
+        slippage_pct=float(body.get("slippage_pct", 0.5)),
+        charges_per_leg_rs=float(body.get("charges_per_leg_rs", 40.0)),
+        lot_size=int(body["lot_size"]) if body.get("lot_size") not in (None, "") else None,
+    )
     return jsonify({"status": "success", "data": res}), 200
 
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Compass, Database, FlaskConical, Gauge, Library, LineChart, ShieldCheck, Users } from 'lucide-react'
+import { Activity, BarChart3, Compass, Database, FlaskConical, Gauge, Library, LineChart, ShieldCheck, Users, Zap } from 'lucide-react'
+import GexPayoffTab from '@/components/ouroboros/GexPayoffTab'
+import StockMockTab from '@/components/ouroboros/StockMockTab'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -27,11 +29,13 @@ import {
   type WorkbenchResult,
 } from '@/api/ouroboros'
 
-type TabKey = 'overview' | 'mmi' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'backtests' | 'copy-trading'
+type TabKey = 'overview' | 'mmi' | 'gex-payoff' | 'stockmock' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab' | 'backtests' | 'copy-trading'
 
 const TABS: { key: TabKey; label: string; icon: typeof Compass }[] = [
   { key: 'overview', label: 'Data Lake & Trust', icon: Database },
   { key: 'mmi', label: 'Market Mood', icon: Gauge },
+  { key: 'gex-payoff', label: 'GEX & Payoff', icon: Activity },
+  { key: 'stockmock', label: 'Options Backtest', icon: Zap },
   { key: 'index-sheet', label: 'Index Sheet & Regime', icon: LineChart },
   { key: 'workbench', label: 'Research Workbench', icon: ShieldCheck },
   { key: 'options-lab', label: '1-Min Options Lab', icon: FlaskConical },
@@ -602,6 +606,10 @@ export default function Ouroboros() {
           )}
         </div>
       )}
+
+      {tab === 'gex-payoff' && <GexPayoffTab />}
+
+      {tab === 'stockmock' && <StockMockTab />}
 
       {tab === 'index-sheet' && (
         <Card>

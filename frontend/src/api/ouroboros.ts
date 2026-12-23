@@ -342,3 +342,229 @@ export async function fetchMarketMood(lookbackDays = 756, refresh = false): Prom
   )
   return res.data.data
 }
+
+export interface GexStrikeRow {
+  strike: number
+  ce_close: number
+  pe_close: number
+  ce_oi: number
+  pe_oi: number
+  ce_chg_oi: number
+  pe_chg_oi: number
+  ce_vol: number
+  pe_vol: number
+  ce_iv: number | null
+  pe_iv: number | null
+  ce_delta: number | null
+  pe_delta: number | null
+  ce_gamma: number | null
+  pe_gamma: number | null
+  ce_gex_cr: number
+  pe_gex_cr: number
+  net_gex_cr: number
+}
+
+export interface GexSnapshotResponse {
+  has_data: boolean
+  source: string
+  message?: string
+  underlying?: string
+  trading_date?: string
+  expiry_date?: string
+  dte?: number
+  spot?: number
+  lot_size?: number
+  available_expiries: string[]
+  summary?: {
+    atm_strike: number
+    atm_iv: number | null
+    skew_25d: number | null
+    pe_25d_iv: number | null
+    ce_25d_iv: number | null
+    pcr_oi: number | null
+    total_ce_oi: number
+    total_pe_oi: number
+    total_net_gex_cr: number
+    gamma_regime: string
+    gamma_flip: number | null
+    max_pain: number | null
+    call_wall: number | null
+    put_wall: number | null
+  }
+  strikes: GexStrikeRow[]
+}
+
+export interface PayoffLegInput {
+  action: 'BUY' | 'SELL'
+  option_type: 'CE' | 'PE'
+  strike: number
+  lots: number
+  premium: number
+  iv: number
+}
+
+export interface PayoffAnalysisResponse {
+  error?: string
+  spot: number
+  expiry_days: number
+  lot_size: number
+  net_credit_rs: number
+  max_profit_rs: number | null
+  max_loss_rs: number | null
+  unlimited_profit: boolean
+  unlimited_loss: boolean
+  breakevens: number[]
+  pop_pct: number
+  risk_reward: number | null
+  greeks: {
+    delta: number
+    gamma: number
+    theta_per_day_rs: number
+    vega_per_1pct_rs: number
+  }
+  combined_sl_monitor: {
+    combined_sl_rs: number | null
+    combined_target_rs: number | null
+    sl_pct_of_credit: number | null
+    status: string
+  }
+  payoff_curve: { price: number; pnl: number }[]
+}
+
+export interface StrategyTemplatePlan {
+  template_id: string
+  name: string
+  dry_run: boolean
+  safety_note: string
+  atm_strike: number
+  legs: {
+    seq: number
+    priority: number
+    role: string
+    action: string
+    option_type: string
+    strike: number
+    lots: number
+    qty: number
+  }[]
+}
+
+export interface StockMockMetaItem {
+  symbol: string
+  expiries_count: number
+  min_expiry: string
+  max_expiry: string
+  default_lot_size: number
+  strike_step: number
+}
+
+export interface StockMockLegInput {
+  action: 'BUY' | 'SELL'
+  option_type: 'CE' | 'PE'
+  strike_offset: number
+  lots: number
+  sl_pct: number | null
+  tgt_pct: number | null
+}
+
+export interface StockMockTradeRow {
+  date: string
+  weekday: string
+  expiry: string
+  dte: number
+  atm: number
+  gross_pnl_rs: number
+  charges_rs: number
+  net_pnl_rs: number
+  legs: {
+    action: string
+    option_type: string
+    strike: number
+    lots: number
+    entry_px: number
+    exit_px: number
+    exit_time: string
+    reason: string
+    pnl_rs: number
+  }[]
+}
+
+export interface StockMockResponse {
+  has_data: boolean
+  source?: string
+  error?: string
+  summary: {
+    total_days: number
+    win_days?: number
+    loss_days?: number
+    win_rate_pct?: number
+    net_pnl_rs?: number
+    total_charges_rs?: number
+    expectancy_rs?: number
+    avg_win_rs?: number
+    avg_loss_rs?: number
+    max_profit_rs?: number
+    max_loss_rs?: number
+    max_drawdown_rs?: number
+    return_to_dd?: number | null
+    profit_factor?: number
+    sharpe?: number
+    max_win_streak?: number
+    max_loss_streak?: number
+    day_of_week?: { day: string; days: number; total_pnl_rs: number; avg_pnl_rs: number; win_rate_pct: number }[]
+    monthly_pnl?: { month: string; pnl_rs: number }[]
+    equity_curve?: { date: string; equity_rs: number; pnl_rs: number; dd_rs: number }[]
+  }
+  trades: StockMockTradeRow[]
+}
+
+export async function fetchGexSnapshot(underlying = 'NIFTY', expiry?: string): Promise<GexSnapshotResponse> {
+  const q = new URLSearchParams({ underlying })
+  if (expiry) q.set('expiry', expiry)
+  const res = await webClient.get<{ status: string; data: GexSnapshotResponse }>(`/api/ouroboros/options/gex?${q.toString()}`)
+  return res.data.data
+}
+
+export async function runPayoffAnalysis(payload: {
+  spot: number
+  expiry_days: number
+  legs: PayoffLegInput[]
+  combined_sl_rs?: number | null
+  combined_target_rs?: number | null
+  lot_size?: number
+}): Promise<PayoffAnalysisResponse> {
+  const res = await webClient.post<{ status: string; data: PayoffAnalysisResponse }>('/api/ouroboros/options/payoff', payload)
+  return res.data.data
+}
+
+export async function fetchTemplatePlan(templateId: string, spot: number, step = 50, lots = 1, lotSize = 75): Promise<StrategyTemplatePlan> {
+  const q = new URLSearchParams({ template_id: templateId, spot: String(spot), step: String(step), lots: String(lots), lot_size: String(lotSize) })
+  const res = await webClient.get<{ status: string; data: StrategyTemplatePlan }>(`/api/ouroboros/options/templates?${q.toString()}`)
+  return res.data.data
+}
+
+export async function fetchStockMockMeta(): Promise<{ has_data: boolean; underlyings: StockMockMetaItem[] }> {
+  const res = await webClient.get<{ status: string; data: { has_data: boolean; underlyings: StockMockMetaItem[] } }>('/api/ouroboros/options/stockmock/meta')
+  return res.data.data
+}
+
+export async function runStockMockBacktest(payload: {
+  underlying: string
+  start_date: string
+  end_date: string
+  entry_time: string
+  exit_time: string
+  legs: StockMockLegInput[]
+  weekdays?: string[]
+  expiry_only?: boolean
+  max_dte?: number | null
+  move_sl_to_cost?: boolean
+  combined_sl_rs?: number | null
+  combined_target_rs?: number | null
+  slippage_pct?: number
+  charges_per_leg_rs?: number
+  lot_size?: number
+}): Promise<StockMockResponse> {
+  const res = await webClient.post<{ status: string; data: StockMockResponse }>('/api/ouroboros/options/stockmock', payload)
+  return res.data.data
+}
