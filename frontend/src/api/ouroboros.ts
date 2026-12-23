@@ -309,6 +309,15 @@ export interface MarketMoodHistoryPoint {
   zone: string | null
 }
 
+export interface DmaBreadthPoint {
+  date: string
+  stocks_tracked: number
+  pct_above_20dma: number | null
+  pct_above_50dma: number | null
+  pct_above_100dma: number | null
+  pct_above_200dma: number | null
+}
+
 export interface MarketMoodResponse {
   has_data: boolean
   source: string
@@ -328,6 +337,11 @@ export interface MarketMoodResponse {
     change_1m: number | null
   }
   components: MarketMoodComponent[]
+  dma_breadth?: {
+    has_data: boolean
+    current: DmaBreadthPoint | null
+    history: DmaBreadthPoint[]
+  }
   zone_returns: MarketMoodZoneReturn[]
   history: MarketMoodHistoryPoint[]
 }

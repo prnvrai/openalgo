@@ -17,6 +17,7 @@ import {
   type BacktestExperiment,
   type BacktestsResponse,
   type CopyTradingStatus,
+  type DmaBreadthPoint,
   type IndexSheetRow,
   type MarketMoodHistoryPoint,
   type MarketMoodResponse,
@@ -120,6 +121,42 @@ function MmiGauge({ score, zone }: { score: number | null; zone: string | null }
         {zone ?? 'Unavailable'}
       </div>
     </div>
+  )
+}
+
+function DmaBreadthChart({ points }: { points: DmaBreadthPoint[] }) {
+  if (points.length < 2) return null
+  const w = 720
+  const h = 180
+  const padL = 36
+  const padR = 16
+  const padT = 12
+  const padB = 22
+  const plotW = w - padL - padR
+  const plotH = h - padT - padB
+  const xOf = (i: number) => padL + (i / (points.length - 1)) * plotW
+  const yOf = (v: number) => padT + (1 - Math.max(0, Math.min(100, v)) / 100) * plotH
+  const line = (key: 'pct_above_20dma' | 'pct_above_50dma' | 'pct_above_200dma') =>
+    points
+      .map((p, i) => (p[key] != null ? `${xOf(i).toFixed(1)},${yOf(p[key] as number).toFixed(1)}` : null))
+      .filter(Boolean)
+      .join(' ')
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-48 overflow-visible">
+      <rect x={padL} y={yOf(100)} width={plotW} height={yOf(80) - yOf(100)} fill="#22c55e" opacity="0.06" />
+      <rect x={padL} y={yOf(20)} width={plotW} height={yOf(0) - yOf(20)} fill="#ef4444" opacity="0.06" />
+      {[0, 20, 50, 80, 100].map((lvl) => (
+        <g key={lvl}>
+          <line x1={padL} x2={w - padR} y1={yOf(lvl)} y2={yOf(lvl)} stroke="currentColor" opacity="0.12" strokeDasharray={lvl === 50 ? '4 4' : undefined} />
+          <text x={padL - 6} y={yOf(lvl) + 3} textAnchor="end" className="fill-muted-foreground text-[9px]">{lvl}%</text>
+        </g>
+      ))}
+      <polyline fill="none" stroke="#3b82f6" strokeWidth="1.8" points={line('pct_above_200dma')} />
+      <polyline fill="none" stroke="#f59e0b" strokeWidth="1.5" opacity="0.85" points={line('pct_above_50dma')} />
+      <polyline fill="none" stroke="#22c55e" strokeWidth="1.2" opacity="0.7" points={line('pct_above_20dma')} />
+      <text x={padL} y={h - 5} className="fill-muted-foreground text-[9px]">{points[0].date}</text>
+      <text x={w - padR} y={h - 5} textAnchor="end" className="fill-muted-foreground text-[9px]">{points[points.length - 1].date}</text>
+    </svg>
   )
 }
 
@@ -540,6 +577,45 @@ export default function Ouroboros() {
                   )
                 })}
               </div>
+
+              {mmi.dma_breadth?.has_data && mmi.dma_breadth.current && (
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-sm">Market Breadth (% Stocks Above 20 / 50 / 100 / 200 DMA)</CardTitle>
+                    <CardDescription>
+                      Universe: {mmi.dma_breadth.current.stocks_tracked.toLocaleString()} active NSE EQ stocks as of {mmi.dma_breadth.current.date} · Blue = 200 DMA · Amber = 50 DMA · Green = 20 DMA
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+                      {[
+                        { label: 'Above 20 DMA', val: mmi.dma_breadth.current.pct_above_20dma, color: '#22c55e' },
+                        { label: 'Above 50 DMA', val: mmi.dma_breadth.current.pct_above_50dma, color: '#f59e0b' },
+                        { label: 'Above 100 DMA', val: mmi.dma_breadth.current.pct_above_100dma, color: '#a855f7' },
+                        { label: 'Above 200 DMA', val: mmi.dma_breadth.current.pct_above_200dma, color: '#3b82f6' },
+                      ].map((item) => {
+                        const v = item.val ?? 0
+                        const tag = v >= 80 ? 'Overbought' : v <= 20 ? 'Oversold' : v >= 50 ? 'Healthy' : 'Weak'
+                        return (
+                          <div key={item.label} className="rounded-md border border-border p-2.5 space-y-1">
+                            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                              <span>{item.label}</span>
+                              <span>{tag}</span>
+                            </div>
+                            <div className="text-xl font-bold tabular-nums" style={{ color: item.color }}>
+                              {item.val != null ? `${item.val.toFixed(1)}%` : '—'}
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                              <div className="h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, v))}%`, backgroundColor: item.color }} />
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                    <DmaBreadthChart points={mmi.dma_breadth.history} />
+                  </CardContent>
+                </Card>
+              )}
 
               <Card>
                 <CardHeader className="pb-2">

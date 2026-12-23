@@ -296,14 +296,14 @@ def _load_index_data(con: duckdb.DuckDBPyConnection, lake_root: Path) -> tuple[p
 
 
 def _load_breadth_data(con: duckdb.DuckDBPyConnection, lake_root: Path, start_year: int = 2015) -> pd.DataFrame:
-    hist_dir = lake_root / "eod" / "nse"
+    cash_dir = lake_root / "eod" / "cash" / "NSE"
     daily_dir = lake_root / "daily" / "eod" / "nse"
     frames: list[pd.DataFrame] = []
 
     hist_files = [
-        p for p in sorted(hist_dir.glob("year=*.parquet"))
-        if p.stem.startswith("year=") and p.stem.split("=")[1].isdigit() and int(p.stem.split("=")[1]) >= start_year
-    ] if hist_dir.exists() else []
+        p for p in sorted(cash_dir.glob("*.parquet"))
+        if len(p.stem) >= 4 and p.stem[:4].isdigit() and int(p.stem[:4]) >= start_year
+    ] if cash_dir.exists() else []
 
     if hist_files:
         file_list = ", ".join(f"'{p.as_posix()}'" for p in hist_files)
@@ -315,7 +315,6 @@ def _load_breadth_data(con: duckdb.DuckDBPyConnection, lake_root: Path, start_ye
             FROM read_parquet([{file_list}], union_by_name=true)
             WHERE previous_close > 0
               AND close > 0
-              AND (segment IS NULL OR upper(segment) IN ('CM', 'EQ', 'CASH'))
             GROUP BY 1
             HAVING COUNT(*) >= 100
         """
@@ -422,6 +421,112 @@ def _load_gold_data(con: duckdb.DuckDBPyConnection, lake_root: Path, start_year:
     return pd.concat(frames, ignore_index=True).dropna(subset=["date", "gold_close"])
 
 
+def _load_dma_breadth_series(
+    con: duckdb.DuckDBPyConnection,
+    lake_root: Path,
+    start_year: int = 2021,
+) -> dict[str, Any]:
+    """Compute % of active NSE cash stocks above their 20/50/100/200-DMA via DuckDB."""
+    cash_dir = lake_root / "eod" / "cash" / "NSE"
+    daily_dir = lake_root / "daily" / "eod" / "nse"
+
+    hist_files = [
+        p for p in sorted(cash_dir.glob("*.parquet"))
+        if len(p.stem) >= 4 and p.stem[:4].isdigit() and int(p.stem[:4]) >= start_year
+    ] if cash_dir.exists() else []
+
+    union_parts: list[str] = []
+    if hist_files:
+        file_list = ", ".join(f"'{p.as_posix()}'" for p in hist_files)
+        union_parts.append(f"""
+            SELECT
+                TRY_CAST(trading_date AS DATE) AS date,
+                upper(trim(symbol)) AS symbol,
+                TRY_CAST(close AS DOUBLE) AS close
+            FROM read_parquet([{file_list}], union_by_name=true)
+            WHERE close > 0
+              AND previous_close > 0
+              AND symbol IS NOT NULL
+        """)
+
+    if daily_dir.exists() and list(daily_dir.glob("*.parquet")):
+        daily_glob = (daily_dir / "*.parquet").as_posix()
+        union_parts.append(f"""
+            SELECT
+                TRY_CAST(TradDt AS DATE) AS date,
+                upper(trim(TckrSymb)) AS symbol,
+                TRY_CAST(ClsPric AS DOUBLE) AS close
+            FROM read_parquet('{daily_glob}', union_by_name=true)
+            WHERE SctySrs = 'EQ'
+              AND PrvsClsgPric > 0
+              AND ClsPric > 0
+              AND TckrSymb IS NOT NULL
+        """)
+
+    if not union_parts:
+        return {"has_data": False, "current": None, "history": []}
+
+    union_sql = " UNION ALL ".join(union_parts)
+    q = f"""
+        WITH dedup AS (
+            SELECT date, symbol, MAX(close) AS close
+            FROM ({union_sql})
+            WHERE date IS NOT NULL
+            GROUP BY date, symbol
+        ),
+        ma AS (
+            SELECT
+                date,
+                symbol,
+                close,
+                COUNT(*) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN 199 PRECEDING AND CURRENT ROW) AS cnt_200,
+                AVG(close) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS sma_20,
+                AVG(close) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN 49 PRECEDING AND CURRENT ROW) AS sma_50,
+                AVG(close) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) AS sma_100,
+                AVG(close) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN 199 PRECEDING AND CURRENT ROW) AS sma_200
+            FROM dedup
+        )
+        SELECT
+            date,
+            COUNT(*) AS stocks_tracked,
+            ROUND(100.0 * AVG(CASE WHEN close > sma_20 THEN 1.0 ELSE 0.0 END), 1) AS pct_above_20dma,
+            ROUND(100.0 * AVG(CASE WHEN close > sma_50 THEN 1.0 ELSE 0.0 END), 1) AS pct_above_50dma,
+            ROUND(100.0 * AVG(CASE WHEN close > sma_100 THEN 1.0 ELSE 0.0 END), 1) AS pct_above_100dma,
+            ROUND(100.0 * AVG(CASE WHEN close > sma_200 THEN 1.0 ELSE 0.0 END), 1) AS pct_above_200dma
+        FROM ma
+        WHERE cnt_200 >= 200
+        GROUP BY date
+        HAVING COUNT(*) >= 200
+        ORDER BY date ASC
+    """
+    try:
+        bdf = con.execute(q).df()
+    except Exception:
+        return {"has_data": False, "current": None, "history": []}
+
+    if bdf.empty:
+        return {"has_data": False, "current": None, "history": []}
+
+    bdf["date_str"] = pd.to_datetime(bdf["date"]).dt.strftime("%Y-%m-%d")
+    tail = bdf.tail(1260)
+    history = [
+        {
+            "date": r.date_str,
+            "stocks_tracked": int(r.stocks_tracked),
+            "pct_above_20dma": _safe_round(r.pct_above_20dma, 1),
+            "pct_above_50dma": _safe_round(r.pct_above_50dma, 1),
+            "pct_above_100dma": _safe_round(r.pct_above_100dma, 1),
+            "pct_above_200dma": _safe_round(r.pct_above_200dma, 1),
+        }
+        for r in tail.itertuples(index=False)
+    ]
+    return {
+        "has_data": True,
+        "current": history[-1],
+        "history": history,
+    }
+
+
 def _safe_round(val: Any, digits: int = 2) -> float | None:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return None
@@ -455,6 +560,7 @@ def _build_snapshot_from_lake(lake_root: Path, start_year: int = 2015) -> dict[s
 
     breadth = _load_breadth_data(con, lake_root, start_year=start_year)
     gold = _load_gold_data(con, lake_root, start_year=start_year)
+    dma_breadth = _load_dma_breadth_series(con, lake_root, start_year=2021)
 
     df = compute_mmi_frame(nifty_df=nifty, vix_df=vix, breadth_df=breadth, gold_df=gold, window=252)
     valid = df.dropna(subset=["mmi"]).reset_index(drop=True)
@@ -535,6 +641,7 @@ def _build_snapshot_from_lake(lake_root: Path, start_year: int = 2015) -> dict[s
             "change_1m": _delta(21),
         },
         "components": components,
+        "dma_breadth": dma_breadth,
         "zone_returns": compute_zone_forward_returns(valid),
         "history": history,
     }
@@ -605,5 +712,10 @@ def get_market_mood(
     out = {k: v for k, v in payload.items() if not k.startswith("_")}
     if lookback_days > 0 and isinstance(out.get("history"), list):
         out["history"] = out["history"][-lookback_days:]
+    if lookback_days > 0 and isinstance(out.get("dma_breadth"), dict) and isinstance(out["dma_breadth"].get("history"), list):
+        out["dma_breadth"] = {
+            **out["dma_breadth"],
+            "history": out["dma_breadth"]["history"][-lookback_days:],
+        }
     out["cache_path"] = str(cpath)
     return out
