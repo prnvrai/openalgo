@@ -171,22 +171,17 @@ export async function runSkipReport(payload: {
   return res.data.data
 }
 
-export async function fetchLiveQuantSummary(): Promise<{
+export interface LiveQuantSummary {
   has_live_data: boolean
   ops_dir: string
   tearsheet: QuantTearsheetResult | null
   portfolio_opt: PortfolioOptimizeResult | null
   skip_stats: SkipReportResult | null
-}> {
-  const res = await webClient.get<{
-    status: string
-    data: {
-      has_live_data: boolean
-      ops_dir: string
-      tearsheet: QuantTearsheetResult | null
-      portfolio_opt: PortfolioOptimizeResult | null
-      skip_stats: SkipReportResult | null
-    }
-  }>('/api/ouroboros/quant/live-summary')
+}
+
+export async function fetchLiveQuantSummary(): Promise<LiveQuantSummary> {
+  const res = await webClient.get<{ status: string; data: LiveQuantSummary }>(
+    '/api/ouroboros/quant/live-summary',
+  )
   return res.data.data
 }

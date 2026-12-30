@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Compass, Database, FlaskConical, LineChart, ShieldCheck } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { BarChart3, Compass, Database, FlaskConical, LineChart, Lock, ShieldCheck } from 'lucide-react'
 import {
   fetchIndexSheet,
   fetchLiveQuantSummary,
@@ -13,6 +11,7 @@ import {
   runSkipReport,
   runWorkbenchEvaluate,
   type IndexSheetRow,
+  type LiveQuantSummary,
   type OptionsCoverageItem,
   type OuroborosOverview,
   type PortfolioOptimizeResult,
@@ -20,6 +19,17 @@ import {
   type SkipReportResult,
   type WorkbenchResult,
 } from '@/api/ouroboros'
+import { SkipFilterBenefit } from '@/components/ouroboros/SkipFilterBenefit'
+import { StrategyCard } from '@/components/ouroboros/StrategyCard'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  cardModeFromAppMode,
+  FLAGSHIP_STRATEGY_CARDS,
+  strategyCardStatus,
+  todayIstDate,
+} from '@/lib/ouroboros/strategyCards'
+import { useThemeStore } from '@/stores/themeStore'
 
 type TabKey = 'overview' | 'index-sheet' | 'workbench' | 'options-lab' | 'quant-lab'
 
@@ -72,6 +82,36 @@ export default function Ouroboros() {
   const [tearsheet, setTearsheet] = useState<QuantTearsheetResult | null>(null)
   const [portfolioOpt, setPortfolioOpt] = useState<PortfolioOptimizeResult | null>(null)
   const [skipReport, setSkipReport] = useState<SkipReportResult | null>(null)
+  const [paperSummary, setPaperSummary] = useState<LiveQuantSummary | null>(null)
+  const appMode = useThemeStore((state) => state.appMode)
+
+  useEffect(() => {
+    let active = true
+    fetchLiveQuantSummary()
+      .then((data) => {
+        if (active) setPaperSummary(data)
+      })
+      .catch(() => {
+        // Paper figures are optional: cards fall back to "Waiting for paper run".
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const cardMode = cardModeFromAppMode(appMode)
+  const todayPaperPnl = paperSummary?.has_live_data
+    ? (paperSummary.tearsheet?.charts.equity_curve.find(
+        (point) => point.date === todayIstDate(),
+      )?.pnl ?? null)
+    : null
+  const livePaperSkip =
+    paperSummary?.has_live_data && paperSummary.skip_stats
+      ? {
+          daysSkipped: paperSummary.skip_stats.skipped_trades,
+          pnlSavedRs: paperSummary.skip_stats.skip_pnl_saved_rs,
+        }
+      : null
 
   useEffect(() => {
     let active = true
@@ -182,6 +222,43 @@ export default function Ouroboros() {
           </select>
         </div>
       </div>
+
+      <section aria-labelledby="strategy-cards-heading" className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div className="space-y-1">
+            <h2 id="strategy-cards-heading" className="text-lg font-semibold">
+              Strategy Cards
+            </h2>
+            <p className="text-sm text-text-2">
+              Paper-safe status for the locked flagship and its benchmark. Read-only: no order can
+              be placed from these cards.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text-2">
+            <Lock className="size-3.5" aria-hidden="true" />
+            Paper / Analyzer only
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {FLAGSHIP_STRATEGY_CARDS.map((config) => {
+            const cardPnl = config.kind === 'primary' ? todayPaperPnl : null
+            return (
+              <StrategyCard
+                key={config.id}
+                config={config}
+                mode={cardMode}
+                status={strategyCardStatus(cardMode, cardPnl)}
+                todayPnlRs={cardPnl}
+                openLegs={null}
+                cushionUsedPct={null}
+              />
+            )
+          })}
+        </div>
+
+        <SkipFilterBenefit livePaper={livePaperSkip} />
+      </section>
 
       <div className="flex flex-wrap gap-2 border-b border-border pb-3">
         {TABS.map(({ key, label, icon: Icon }) => (
