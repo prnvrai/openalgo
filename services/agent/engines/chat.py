@@ -37,16 +37,25 @@ from services.agent import builder, prompts, switches
 from services.agent import settings as agent_settings
 from services.agent import stream as agent_stream
 from services.agent.attachments import Attachment, with_text_files
+from services.agent.commands import codex_canary, codex_turn
 from services.agent.commands import engine as command_engine
 from services.agent.commands import prompt as command_prompt
 from services.agent.commands.engine import EngineCommands
-from services.agent.commands.levels import CLAUDE_CODE, CODEX
+from services.agent.commands.levels import CLAUDE_CODE, CODEX, CODEX_POLICIES
 from services.agent.engines import bridge_host, confinement, discovery, retest
+from services.agent.engines import keys as engine_keys
 from services.agent.engines import run as engine_run
 from services.agent.engines.acp import sessions as engine_sessions
+from services.agent.engines.acp.launch import AcpLaunch
 from services.agent.engines.approvals import RequestKind
 from services.agent.engines.codex_stream import MAX_MODEL_CHARS, bounded_text
-from services.agent.engines.spec import EngineSpec, UnknownEngine, get_spec, tool_prefix_of
+from services.agent.engines.spec import (
+    EngineSpec,
+    TypedModels,
+    UnknownEngine,
+    get_spec,
+    tool_prefix_of,
+)
 from services.agent.engines.turn import TurnDocument, TurnImage, TurnRequest
 from services.agent.frames import COMPACTED_BY_ENGINE, ErrorKind
 from services.agent.safety import audit
@@ -60,9 +69,7 @@ logger = get_logger(__name__)
 ENGINE_PROVIDER_KIND = agent_db.ENGINE_PROVIDER_KIND
 DEFAULT_MODEL = agent_db.DEFAULT_MODEL
 API_MODELS = "API models"
-ENGINE_MODEL_REFUSED = (
-    "Turn an engine on for chats on the Engines page, then pick it in a chat's model menu."
-)
+ENGINE_MODEL_REFUSED = "Set an engine up on the Engines page, then pick it in a chat's model menu."
 CHAT_ONLY = builder.ENGINE_CHAT_ONLY
 ERROR_KIND_BUSY = "busy"
 #: The engines whose own shell the bot's command level governs.
@@ -72,7 +79,7 @@ COMMAND_ENGINES = frozenset({CLAUDE_CODE, CODEX})
 #: may include a cleanup child that runs up to its own limit.
 CLAIM_WAIT_S = engine_sessions.SETTLE_TIMEOUT_S + 10.0
 
-#: The engines that may be switched on for chats in this release.
+#: The engines that may answer chats in this release.
 CHAT_ENGINES = frozenset({"claude_code", "codex", "opencode", "antigravity"})
 #: The engines that read a PDF sent with the message. Codex's input takes text
 #: and images only.
@@ -80,6 +87,8 @@ PDF_ENGINES = frozenset({"claude_code"})
 
 #: The engines whose CLI takes the composer's reasoning effort.
 TAKES_EFFORT = frozenset({"claude_code", "codex"})
+#: The efforts that name a thinking level.
+EFFORT_LEVELS = frozenset(agent_db.REASONING_EFFORTS) - {"off"}
 
 TRIPWIRE_TOOL_PREFIX = "engine:"
 
@@ -205,7 +214,8 @@ def pin_sentence(current: str | None, wanted: str | None) -> str:
     )
 
 
-def _signed_out(spec: EngineSpec) -> str | None:
+def signed_out(spec: EngineSpec) -> str | None:
+    """What to do about ``spec`` when its last check found it signed out, or None."""
     state = discovery.current_state(spec.kind)
     sign_in = state.sign_in if state is not None else None
     if sign_in is None or sign_in.signed_in is not False:
@@ -219,11 +229,11 @@ def _signed_out(spec: EngineSpec) -> str | None:
 def program_refusal(spec: EngineSpec) -> str | None:
     """Why ``spec``'s program cannot answer now: not checked, unavailable, not
     installed, outdated, or signed out. None when it can."""
-    return engine_run.unavailable_sentence(spec) or _signed_out(spec)
+    return engine_run.unavailable_sentence(spec) or signed_out(spec)
 
 
 def model_sign_in(spec: EngineSpec, model: str | None) -> str | None:
-    """Why ``model`` cannot answer until OpenAlgo's own sign-ins include its
+    """Why ``model`` cannot answer until the engine's sign-ins include its
     provider (``SignIn.missing``), or None. Read from the engine's last check,
     and only once that check found the engine signed in and listed its models."""
     missing = spec.sign_in.missing
@@ -284,6 +294,20 @@ def _changed(spec: EngineSpec, switch: agent_engines_db.EngineSwitch) -> str | N
     return confinement.changed_sentence(spec.title)
 
 
+def switched_off(spec: EngineSpec) -> bool:
+    """Whether ``spec`` was on or passed its safety Test, and is off with no breach keeping
+    it off. Only a Test the trader starts, or a client's switch, turns it on again; one
+    never set up is not off.
+
+    Raises:
+        SQLAlchemyError: The tables could not be read.
+    """
+    switch = agent_engines_db.engine_switch(spec.kind)
+    if switch.enabled or switch.confinement == "cannot_confine":
+        return False
+    return switch.confinement == "confined" or agent_engines_db.was_on(spec.kind)
+
+
 def enable_refusal(spec: EngineSpec) -> str | None:
     """Why ``spec`` may not be switched on for chats now, or None.
 
@@ -312,6 +336,18 @@ def turn_refusal(spec: EngineSpec) -> str | None:
     Raises:
         SQLAlchemyError: The engine's saved switch could not be read.
     """
+    refusal = _standing_refusal(spec)
+    if refusal is None:
+        return None
+    switch = agent_engines_db.engine_switch(spec.kind)
+    if switch.confinement == "untested" and retest.checking(spec.kind):
+        return confinement.checking_sentence(spec.title)
+    return refusal
+
+
+def _standing_refusal(spec: EngineSpec) -> str | None:
+    """:func:`turn_refusal` whether or not a first safety Test runs now, for a record
+    that outlives that Test."""
     if spec.kind not in CHAT_ENGINES:
         return later_update(spec)
     never = discovery.never_runs_here(spec)
@@ -320,11 +356,11 @@ def turn_refusal(spec: EngineSpec) -> str | None:
     switch = agent_engines_db.engine_switch(spec.kind)
     if _unconfined(spec, switch):
         return engine_run.kept_off_sentence(spec.title)
-    if not switch.enabled:
-        return f"{spec.title} is switched off for chats. Turn it on in Agent settings."
+    if switched_off(spec):
+        return confinement.off_sentence(spec.title)
     if switch.confinement != "confined":
         return confinement.untested_turn_sentence(spec.title)
-    return program_refusal(spec) or _changed(spec, switch)
+    return engine_keys.refusal(spec) or program_refusal(spec) or _changed(spec, switch)
 
 
 def later_update(spec: EngineSpec) -> str:
@@ -346,15 +382,22 @@ def test_refusal(spec: EngineSpec) -> str | None:
     return program_refusal(spec)
 
 
+def test_unready(spec: EngineSpec) -> str | None:
+    """:func:`test_refusal` from what is known now, changing nothing, for the engine's card."""
+    if spec.kind not in CHAT_ENGINES:
+        return later_update(spec)
+    return discovery.never_runs_here(spec) or program_refusal(spec)
+
+
 def record_engine_rows(spec: EngineSpec, *, by_trader: bool = False) -> None:
     """Record the engine's state now as the last test of each of its model rows.
 
     Called after its safety Test and after it is switched on or off, so the
-    setup gate follows the switch.
+    setup gate follows both.
 
     Args:
         spec: The engine.
-        by_trader: The trader switched it on or ran its Test. A ready engine
+        by_trader: The trader switched it on, ran its Test or signed it in. A ready engine
             with no model row then gets its default model's row, so an install
             with only that engine can open the chat; what OpenAlgo does by
             itself, such as the Test after an update, adds none.
@@ -362,7 +405,7 @@ def record_engine_rows(spec: EngineSpec, *, by_trader: bool = False) -> None:
     Raises:
         SQLAlchemyError: The engine's saved switch could not be read.
     """
-    refusal = turn_refusal(spec)
+    refusal = _standing_refusal(spec)
     if refusal is None and by_trader:
         _keep_a_row(spec)
     _record_rows(spec, refusal)
@@ -467,18 +510,18 @@ def run_engine_test(
     *,
     api_key: str,
     sign_in_command: str | None,
-    after_update: bool = False,
+    started_by: confinement.StartedBy = confinement.StartedBy.TRADER,
     model: str | None | _Unpicked = UNPICKED,
 ) -> confinement.SafetyTestResult:
     """Run the safety Test of ``kind`` and record what it means for its model rows.
 
-    The Test button and the Test started after an update both run it here.
+    The Test button and the Tests OpenAlgo starts by itself all run it here.
 
     Args:
         kind: The engine kind.
         api_key: The trader's OpenAlgo API key, for the bridge's read tools.
         sign_in_command: The sign-in command Agent settings shows.
-        after_update: OpenAlgo started it after the program changed.
+        started_by: What started it.
         model: The model the trader chose for the Test, one the engine lists,
             or None for its own default; kept for later Tests. Unpicked runs
             on :func:`safety_test_model`.
@@ -507,7 +550,7 @@ def run_engine_test(
             api_key=api_key,
             sign_in_command=sign_in_command,
             confinement=switch.confinement,
-            after_update=after_update,
+            started_by=started_by,
             model=chosen,
         )
     except confinement.SafetyTestRefused as exc:
@@ -521,9 +564,7 @@ def run_engine_test(
             _default_refused[kind] = _DefaultRefused(result.engine_error, result.model)
         elif chosen is None and result.reached:
             _default_refused.pop(kind, None)
-    if not after_update:
-        retest.forget_outcome(kind)
-    record_engine_rows(spec, by_trader=not after_update)
+    record_engine_rows(spec, by_trader=started_by is not confinement.StartedBy.UPDATE)
     return result
 
 
@@ -550,6 +591,27 @@ def turn_model(spec: EngineSpec, chosen: str | None) -> str | None:
     return first_added_model(spec.kind) or confinement.account_default_model(spec.kind)
 
 
+def levels_by_model(spec: EngineSpec) -> bool:
+    """Whether ``spec`` takes the effort as its model's thinking level, which only
+    some of its models offer (``AcpLaunch.effort_option``)."""
+    launch = spec.launch
+    return isinstance(launch, AcpLaunch) and launch.effort_option is not None
+
+
+def _thinks(spec: EngineSpec, model: str | None) -> bool:
+    """Whether ``model``, or for None the default the engine listed, offers a level
+    an effort names."""
+    if not levels_by_model(spec):
+        return False
+    state = discovery.current_state(spec.kind)
+    models = state.models if state is not None else None
+    if models is None:
+        return False
+    wanted = model if model is not None else models.default
+    listed = next((option for option in models.options if option.id == wanted), None)
+    return listed is not None and not EFFORT_LEVELS.isdisjoint(listed.levels)
+
+
 def _model_options(kind: str) -> dict[str, str]:
     state = discovery.current_state(kind)
     models = state.models if state is not None else None
@@ -562,7 +624,71 @@ def _model_options(kind: str) -> dict[str, str]:
 def takes_effort(spec: EngineSpec, model: str | None) -> bool:
     """Whether a row of ``spec`` on ``model``, or None for the engine's default,
     takes a thinking effort: the model menu and :func:`add_engine_model` both ask."""
-    return spec.kind in TAKES_EFFORT
+    return spec.kind in TAKES_EFFORT or _thinks(spec, model)
+
+
+def typed_refusal(spec: EngineSpec, model: str) -> str:
+    provider = model.partition("/")[0]
+    return (
+        f"{spec.title} lists no model of {provider} on this machine, so it cannot run {model}. "
+        f"Type a model of a provider {spec.title} lists, as provider/model."
+    )
+
+
+def _typed_label(spec: EngineSpec, typed: TypedModels, model: str) -> str | None:
+    """The menu label of a model id typed by hand, or None when ``model`` is
+    not one. Raises :class:`EngineRefusal` for one the program cannot run."""
+    typed_id = typed.model_of(model)
+    if typed_id is None:
+        return None
+    if not typed.runs(model, _model_options(spec.kind)):
+        raise EngineRefusal(typed_refusal(spec, typed_id))
+    return typed.label(model)
+
+
+def _row_config(spec: EngineSpec, model: str | None, label: str | None) -> dict[str, Any]:
+    if spec.row_name is not None:
+        display_name = spec.row_name(model)
+    elif model is None:
+        display_name = f"{spec.title}: its default model"
+    else:
+        display_name = f"{spec.title}: {label}"
+    return {
+        "provider_kind": ENGINE_PROVIDER_KIND,
+        "model_name": EngineModelName(spec.kind, model).model_name,
+        "display_name": display_name,
+        "base_url": None,
+        "default_reasoning_effort": "off",
+        "supports_reasoning": takes_effort(spec, model),
+        "supports_vision": False,
+        "tools_unreliable": False,
+        "enabled": True,
+    }
+
+
+def turn_on_passed_engines() -> list[str]:
+    """Once per install, turn on every engine that passed its safety Test but was never on.
+
+    An engine is on once it passes; an earlier release also asked for a switch. One the
+    trader switched off stays off until its next Test (:func:`switched_off`). Each engine
+    turned on gets its default model's row, so an install with only that engine opens the
+    chat. Default, bot and routine models are not touched, and a chat still checks the
+    engine before it answers.
+
+    Returns:
+        The kinds turned on.
+
+    Raises:
+        SQLAlchemyError: The tables could not be read or written; the next start tries again.
+    """
+
+    def default_model(kind: str) -> dict[str, Any] | None:
+        try:
+            return _row_config(get_spec(kind), None, None)
+        except UnknownEngine:
+            return None
+
+    return agent_engines_db.turn_on_never_used(default_model)
 
 
 def add_engine_model(kind: str, model: Any) -> tuple[dict[str, Any], str]:
@@ -573,7 +699,8 @@ def add_engine_model(kind: str, model: Any) -> tuple[dict[str, Any], str]:
 
     Args:
         kind: The engine kind.
-        model: A model id from the engine's listed models, or None.
+        model: A model id from the engine's listed models, one typed by hand
+            for an engine that takes those (``ModelList.typed``), or None.
 
     Returns:
         ``(row, message)``: the row as ``GET /models`` lists it, and a sentence.
@@ -595,34 +722,21 @@ def add_engine_model(kind: str, model: Any) -> tuple[dict[str, Any], str]:
     if never is not None:
         raise EngineRefusal(never)
     switch = agent_engines_db.engine_switch(kind)
-    if not switch.enabled:
-        raise EngineRefusal(f"Turn {spec.title} on for chats on the Engines page first.")
     if switch.confinement != "confined":
         raise EngineRefusal(confinement.test_first_sentence(spec.title))
+    if not switch.enabled:
+        raise EngineRefusal(confinement.off_sentence(spec.title))
 
     label = None if model is None else _model_options(kind).get(model)
+    typed = spec.models.typed
+    if model is not None and label is None and typed is not None:
+        label = _typed_label(spec, typed, model)
     if model is not None and label is None:
         raise not_listed
-    if spec.row_name is not None:
-        display_name = spec.row_name(model)
-    elif model is None:
-        display_name = f"{spec.title}: its default model"
-    else:
-        display_name = f"{spec.title}: {label}"
+    config = _row_config(spec, model, label)
+    display_name = config["display_name"]
 
-    created, failure = agent_db.create_model(
-        {
-            "provider_kind": ENGINE_PROVIDER_KIND,
-            "model_name": EngineModelName(kind, model).model_name,
-            "display_name": display_name,
-            "base_url": None,
-            "default_reasoning_effort": "off",
-            "supports_reasoning": takes_effort(spec, model),
-            "supports_vision": False,
-            "tools_unreliable": False,
-            "enabled": True,
-        }
-    )
+    created, failure = agent_db.create_model(config)
     if created is None:
         if failure and "already registered" in failure:
             raise EngineRefusal(f"{display_name} is already in the model list.", status=409)
@@ -838,8 +952,8 @@ def check_turn(
     _await_first_check(spec, target)
     refusal = turn_refusal(spec)
     if refusal is not None:
-        signed_out = refusal == _signed_out(spec)
-        raise EngineRefusal(refusal, kind=ErrorKind.SIGNED_OUT if signed_out else ErrorKind.CONFIG)
+        out = refusal == signed_out(spec)
+        raise EngineRefusal(refusal, kind=ErrorKind.SIGNED_OUT if out else ErrorKind.CONFIG)
     missing = model_sign_in(spec, target.model)
     if missing is not None:
         raise EngineRefusal(missing, kind=ErrorKind.SIGNED_OUT)
@@ -922,13 +1036,15 @@ def forget_conversation(conversation_id: int) -> None:
 
 
 def reset_state() -> None:
-    """Forget every kept session, every delete and the chosen Test models. For tests."""
+    """Forget every kept session, every delete, the chosen Test models and the sandbox
+    checks in flight. For tests."""
     with _unsaved_lock:
         _unsaved.clear()
         _deleted.clear()
     with _test_choice_lock:
         _test_models.clear()
         _default_refused.clear()
+    codex_canary.reset()
 
 
 def _prune_deleted(now: float) -> None:
@@ -1014,8 +1130,11 @@ def open_tools(context: ToolContext, spec: EngineSpec, *, orders: bool = True) -
     change them.
 
     Raises:
-        EngineRefusal: 500 when the bridge could not be opened.
+        EngineRefusal: 500 when the bridge could not be opened; 400 on Windows when a
+            Codex turn below Full access runs on a program never tested.
+        SQLAlchemyError: The engine's saved switch could not be read.
     """
+    proving = sandbox_to_prove(context, spec)
     ask_trader = bridge_host.can_ask_trader(spec.mcp_call_timeout)
     prefix = tool_prefix_of(spec)
     context = switches_named(context, spec.kind)
@@ -1036,12 +1155,12 @@ def open_tools(context: ToolContext, spec: EngineSpec, *, orders: bool = True) -
     except bridge_host.BridgeUnavailable as exc:
         raise EngineRefusal(exc.sentence, status=500, kind=ErrorKind.INTERNAL) from None
     try:
-        sections = tuple(builder.tool_prompt_sections(context, approvals=ask_trader))
+        sections = tuple(builder.tool_prompt_sections(context, approvals=ask_trader, own_web=web))
         told = builder.switches_told(context)
     except BaseException:
         bridge.close()
         raise
-    commands = engine_commands(context, spec.kind)
+    commands = engine_commands(context, spec.kind, sandbox_fingerprint=proving)
     taught = command_prompt.section(context.commands, spec.kind) if commands else None
     if taught is not None:
         sections = (*sections, taught)
@@ -1057,7 +1176,7 @@ def open_tools(context: ToolContext, spec: EngineSpec, *, orders: bool = True) -
         analyzer_mode=bool(context.analyzer_mode),
         paper=context.paper,
         web=web,
-        toolkits=context.toolkits,
+        toolkits=context.offered_toolkits,
         switches=told,
         surface=context.surface,
         tool_prefix=prefix.format(server=bridge.name),
@@ -1075,7 +1194,9 @@ def switches_named(context: ToolContext, kind: str) -> ToolContext:
     )
 
 
-def engine_commands(context: ToolContext, kind: str) -> EngineCommands | None:
+def engine_commands(
+    context: ToolContext, kind: str, *, sandbox_fingerprint: str | None = None
+) -> EngineCommands | None:
     """The turn's commands on an engine that runs them with its own shell, or None.
 
     SECURITY: Grok and the other ACP engines get none: their shell is not mapped
@@ -1089,12 +1210,63 @@ def engine_commands(context: ToolContext, kind: str) -> EngineCommands | None:
         user_id=context.user_id,
         conversation_id=context.conversation_id,
         engine_kind=kind,
+        sandbox_fingerprint=sandbox_fingerprint,
     )
 
 
+def sandbox_to_prove(context: ToolContext, spec: EngineSpec) -> str | None:
+    """The Codex program whose own sandbox this turn proves, or finds proved, before its
+    thread starts (:mod:`~services.agent.commands.codex_canary`): one with commands below
+    Full access; None otherwise, and for a program never tested off Windows.
+
+    Raises:
+        EngineRefusal: On Windows, the program was never tested, so nothing can be proved.
+        SQLAlchemyError: The engine's saved switch could not be read.
+    """
+    grant = context.commands
+    if grant is None or spec.kind != CODEX or not context.user_id:
+        return None
+    if not CODEX_POLICIES[grant.level].sandboxed:
+        return None
+    fingerprint = agent_engines_db.engine_switch(spec.kind).confined_fingerprint
+    if fingerprint is None and codex_turn.ON_WINDOWS:
+        raise EngineRefusal(codex_turn.sandbox_unproved(spec.title), kind=ErrorKind.CONFIG)
+    return fingerprint
+
+
+def command_sandbox_view(
+    spec: EngineSpec, fingerprint: str | None, version: str | None
+) -> dict[str, Any] | None:
+    """What the saved check of ``spec``'s own command sandbox showed for the program
+    tested as ``fingerprint`` (:func:`sandbox_to_prove`), as the Engines page says it:
+    ``{"held": bool, "message": str}``; None before a check of the program installed now.
+    """
+    if spec.kind != CODEX or not fingerprint or confinement.program_changed(spec.kind, fingerprint):
+        return None
+    found = codex_canary.recorded(spec.kind)
+    policies = {codex_canary.policy_key(p) for p in CODEX_POLICIES.values() if p.sandboxed}
+    if found is None or found.fingerprint != fingerprint or found.policy not in policies:
+        return None
+    if found.result == codex_canary.ESCAPED:
+        return {"held": False, "message": codex_turn.sandbox_escaped(spec.title)}
+    installed = (
+        f"version {bounded_text(version, MAX_MODEL_CHARS)}" if version else "the version installed"
+    )
+    sandbox = f"{found.windows_sandbox} sandbox" if found.windows_sandbox else "sandbox"
+    return {
+        "held": True,
+        "message": f"{spec.title}'s {sandbox} held on this computer for {installed}: OpenAlgo's "
+        "check command could not write outside its folder.",
+    }
+
+
 def effort_for(turn: EngineTurn, requested: str | None, row: AgProviderModel) -> str | None:
-    """The composer's effort, else the row's default; None for an engine that takes none."""
-    if turn.spec.kind not in TAKES_EFFORT:
+    """The composer's effort, else the row's default; None for an engine that takes
+    none, and for a row whose model offers no level of an engine whose models each
+    offer their own (:func:`levels_by_model`)."""
+    spec = turn.spec
+    by_model = levels_by_model(spec) and bool(row.supports_reasoning)
+    if spec.kind not in TAKES_EFFORT and not by_model:
         return None
     effort = requested or str(row.default_reasoning_effort or "")
     return effort if effort in agent_db.REASONING_EFFORTS and effort != "off" else None

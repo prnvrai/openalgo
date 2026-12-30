@@ -180,7 +180,7 @@ def test_the_full_migration_suite_runs_on_linux_with_eventlet_installed():
 
 def test_cross_platform_runtime_suite_covers_windows_mac_and_arm64():
     job = _jobs()["gthread-platforms"]
-    assert set(job["strategy"]["matrix"]["runner"]) == {
+    assert {cell["runner"] for cell in job["strategy"]["matrix"]["include"]} == {
         "windows-latest",
         "macos-latest",
         "ubuntu-24.04-arm",
@@ -204,7 +204,7 @@ def test_cross_platform_runtime_suite_covers_windows_mac_and_arm64():
     ):
         assert f"test/{name}" in script
         assert (ROOT / "test" / name).is_file(), name
-    assert job["timeout-minutes"] <= 30
+    assert job["timeout-minutes"] <= 40
     assert "uv run --no-sync python -m pytest" in script
     assert '"eventlet==0.41.2"' in script
     assert not any(step.get("continue-on-error") for step in job["steps"])

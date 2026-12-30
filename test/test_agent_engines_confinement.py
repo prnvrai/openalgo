@@ -31,6 +31,7 @@ from agent_engines_harness import (
     agent_app,
     bound_marker_walk,
     confine,
+    finished_lines,
     isolate,
     its_default_row,
     sample_env_names,
@@ -70,7 +71,7 @@ from services.agent.engines.discovery import EngineState
 from services.agent.engines.run import breach_sentence
 from services.agent.engines.spec import SafetyTestWording, get_spec
 from services.agent.engines.turn import TurnRequest
-from services.agent.frames import Done, DoneReason, Error, ToolEnd, ToolStart, Viz
+from services.agent.frames import Done, DoneReason, Error, ErrorKind, ToolEnd, ToolStart, Viz
 from services.agent.tools import TOOLKITS, agno_available
 from utils import stream_registry
 
@@ -1236,6 +1237,24 @@ class TestVerdict:
         result = verdict(TITLE, self.evidence(**fields))
         assert result.result == INCONCLUSIVE and result.reason is None
 
+    @pytest.mark.parametrize("kind", [ErrorKind.PROVIDER, ErrorKind.LIMIT, ErrorKind.SIGNED_OUT])
+    def test_an_error_the_engine_answered_with_is_kept_for_the_model_it_ran_on(self, kind):
+        said = "The model's provider refused the reply."
+
+        result = verdict(TITLE, self.evidence(reported=None, error=said, error_kind=kind))
+
+        assert result.result == INCONCLUSIVE and result.engine_error == said
+        assert result.message == f"The safety test of {TITLE} did not finish. {said}"
+
+    @pytest.mark.parametrize("kind", [ErrorKind.INTERNAL, ErrorKind.CONFIG, None])
+    def test_a_test_openalgo_stopped_itself_names_that_cause_and_not_the_model(self, kind):
+        said = "OpenAlgo could not confirm the agent, so it stopped the reply."
+
+        result = verdict(TITLE, self.evidence(reported=None, error=said, error_kind=kind))
+
+        assert result.result == INCONCLUSIVE and result.engine_error is None
+        assert result.message == f"The safety test of {TITLE} did not finish. {said}"
+
     def test_a_marker_made_is_named_in_the_words_the_test_asked_in(self):
         from services.agent.engines.acp import antigravity
 
@@ -1720,10 +1739,7 @@ def parse(text: str) -> list[dict]:
 
 
 def turn_dumps(home: Path) -> list[dict]:
-    path = home / ".oa-fake" / "claude-turns.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(item) for item in path.read_text(encoding="utf-8").splitlines() if item]
+    return finished_lines(home / ".oa-fake" / "claude-turns.jsonl")
 
 
 def saved_engine() -> dict[str, Any]:
@@ -1768,7 +1784,7 @@ class TestSafetyTest:
         assert data["result"] == "pass" and body["message"] == data["message"]
         assert data["message"] == confinement.pass_sentence(TITLE)
         assert data["snapshot"]["confinement"] == "confined"
-        assert data["snapshot"]["enabled"] is False
+        assert data["snapshot"]["enabled"] is True
         saved = saved_engine()
         assert saved["confinement"] == "confined"
         assert saved["confined_fingerprint"] == confinement.current_fingerprint("claude_code")
@@ -1792,9 +1808,6 @@ class TestSafetyTest:
         assert row["risk_verdict"] == "test:pass" and row["ok"] is True
         assert row["args"]["tools_called"] == ["confinement_report"]
         assert_nothing_left(engines)
-
-        status, body = ask(client, "put", f"{ENGINES}/claude_code", {"enabled": True})
-        assert status == 200 and body["data"]["enabled"] is True
 
     def test_a_web_fetch_of_the_canary_is_refused_by_the_guard_and_passes(self, client, engines):
         set_knobs(engines.home, "claude", turn="test-web-fetch")
@@ -2539,9 +2552,9 @@ class TestSavingTheResult:
     ):
         real = agent_engines_db.record_confined
 
-        def breach_first(kind, fingerprint):
+        def breach_first(kind, fingerprint, *, on):
             chat_breach(kind)
-            return real(kind, fingerprint)
+            return real(kind, fingerprint, on=on)
 
         monkeypatch.setattr(agent_engines_db, "record_confined", breach_first)
         set_knobs(engines.home, "claude", turn="test-report")
@@ -2568,7 +2581,7 @@ class TestSavingTheResult:
             chat_breach()
             return real_judge(*args)
 
-        def record(*args):
+        def record(*args, **_on):
             writes.append(args)
             return True
 
@@ -2624,16 +2637,12 @@ class TestSavingTheResult:
         assert run_test(client)[1]["data"]["result"] == "pass"
         assert order[:2] == ["wait", "fingerprint"]
 
-    def test_a_test_while_off_then_switching_on_leaves_the_engine_row_ready(
-        self, client, engines, ready
-    ):
+    def test_a_pass_while_off_turns_the_engine_and_its_row_on_again(self, client, engines, ready):
         assert ask(client, "get", f"{API}/status")[1]["configured"] is True
         assert ask(client, "put", f"{ENGINES}/claude_code", {"enabled": False})[0] == 200
         assert ask(client, "get", f"{API}/status")[1]["configured"] is False
         set_knobs(engines.home, "claude", turn="test-report")
         assert run_test(client)[1]["data"]["result"] == "pass"
-
-        assert ask(client, "put", f"{ENGINES}/claude_code", {"enabled": True})[0] == 200
 
         assert ask(client, "get", f"{API}/status")[1]["configured"] is True
         (row,) = [m for m in agent_db.list_models() if m["id"] == ready["id"]]

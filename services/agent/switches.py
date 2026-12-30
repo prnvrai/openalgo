@@ -111,7 +111,7 @@ def place(switch: Switch, bot_id: int | None = None, conversation_id: object = N
         ),
         Switch.CHAT_APP_TRADING: Place(
             "Placing orders from this chat app",
-            "Trade from Telegram, or Trade from WhatsApp",
+            "Trade from Telegram, Trade from WhatsApp, Trade from Slack, or Trade from Discord",
             "Agent settings, Chat apps",
             "/agent/config/chat-apps",
         ),
@@ -241,8 +241,8 @@ def prompt_lines(switches: Iterable[Switch], bot_id: int | None, *, card: bool) 
     named = "; ".join(f"{' and '.join(names)} in {where}" for where, names in pages.items())
     show = f", call {SETTING_TOOL} with its [name]" if card else ""
     return [
-        f"- Switches off: {named}. Asked for what one keeps off, name it and its page in one "
-        f"line{show}; never turn one on or say it was done."
+        f"- Switches off: {named}. If one blocks a request, name it and its page in one "
+        f"line{show} and offer the closest thing; never turn one on or say it was done."
     ]
 
 

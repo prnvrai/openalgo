@@ -23,6 +23,8 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "engines"
 BIN = FIXTURES / "bin"
@@ -97,11 +99,19 @@ def set_knobs(home: Path, cli: str, **knobs) -> None:
     (folder / f"{cli}.json").write_text(json.dumps(knobs), encoding="utf-8")
 
 
-def calls(home: Path, cli: str) -> list[dict]:
-    path = home / ".oa-fake" / f"{cli}-calls.jsonl"
+def finished_lines(path: Path) -> list[Any]:
+    """The JSON lines a process has finished writing to ``path``: a line still
+    being written has no newline yet and is left for the next read. A finished
+    line that is not JSON raises."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    data = path.read_bytes()
+    finished = data[: data.rfind(b"\n") + 1].decode("utf-8")
+    return [json.loads(line) for line in finished.splitlines() if line]
+
+
+def calls(home: Path, cli: str) -> list[dict]:
+    return finished_lines(home / ".oa-fake" / f"{cli}-calls.jsonl")
 
 
 def sample_env_names() -> set[str]:
@@ -127,6 +137,18 @@ PROVIDER_KEYS = (
     "XAI_API_KEY",
     "AWS_SECRET_ACCESS_KEY",
 )
+
+
+def engine_sign_in_script() -> ModuleType:
+    """``scripts/engine_sign_in_command.py``, which ``install-docker.sh`` runs in the container."""
+    import importlib.util
+
+    path = FIXTURES.parents[2] / "scripts" / "engine_sign_in_command.py"
+    loaded = importlib.util.spec_from_file_location("engine_sign_in_command_under_test", path)
+    assert loaded is not None and loaded.loader is not None
+    module = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(module)
+    return module
 
 
 #: This install's engine name in a test (``services.agent.engines.instance``).
@@ -184,6 +206,21 @@ def guard_children(monkeypatch, root: Path) -> list[list[str]]:
     return foreign
 
 
+def settle_engine_checks(timeout: float = 60.0) -> None:
+    """Wait for every engine check an earlier test left on the ``engine-probe`` thread.
+
+    Clearing discovery does not stop a check already queued or running, and
+    one that ends after the clear publishes the earlier test's programs as
+    this test's.
+    """
+    from services.agent.engines import discovery, procs
+
+    ran = threading.Event()
+    procs.probe_worker.submit(ran.set)
+    assert ran.wait(timeout), "an earlier engine check is still running"
+    assert discovery.wait_for_refresh(timeout), "an earlier engine check is still running"
+
+
 def isolate(
     monkeypatch, tmp_path: Path, *, fakes=FAKE_NAMES, extra_path: tuple[Path, ...] = ()
 ) -> Isolated:
@@ -235,6 +272,7 @@ def isolate(
     monkeypatch.setattr(status, "STATUS_TIMEOUT_S", DEADLINE_NOT_UNDER_TEST_S)
     monkeypatch.setattr(models, "MODELS_TIMEOUT_S", DEADLINE_NOT_UNDER_TEST_S)
     foreign = guard_children(monkeypatch, tmp_path)
+    settle_engine_checks()
     discovery.reset_state()
     retest.reset_state()
     confinement.reset_tested()
@@ -253,6 +291,7 @@ def scratch_agent_db(monkeypatch, tmp_path: Path):
 
     from database import agent_db
     from services.agent import settings as agent_settings
+    from services.agent.engines import keys as engine_keys
 
     engine = create_engine(f"sqlite:///{(tmp_path / 'agent.db').as_posix()}", poolclass=NullPool)
     agent_db.Base.metadata.create_all(engine)
@@ -260,6 +299,7 @@ def scratch_agent_db(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(agent_db, "db_session", session)
     monkeypatch.setattr(agent_db, "engine", engine)
     agent_settings.invalidate_cache()
+    engine_keys.forget()
     agent_db.clear_agent_cache()
 
     def cleanup() -> None:

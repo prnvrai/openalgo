@@ -20,6 +20,7 @@ import {
 } from '@/lib/agent/panelPages'
 import { useBotPatch } from '@/lib/agent/useBotPatch'
 import { cn } from '@/lib/utils'
+import { ApprovalsPage } from './ApprovalsPage'
 import { CommandsPage } from './CommandsPage'
 import { DetailsTab } from './DetailsTab'
 import { JournalTab } from './JournalTab'
@@ -44,7 +45,7 @@ export interface BotSidePanelProps {
   onSelectChat: (id: number) => void
   onNewChat: (botId: number | null) => void
   onDeleted: (id: number) => void
-  /** Cover the page it opens on at every width, as on the /trading panel. */
+  /** Cover the page it opens on at every width, as on the /charts panel. */
   covers?: boolean
 }
 
@@ -302,6 +303,7 @@ function PageBody({
   onDeleted,
 }: PageBodyProps) {
   if (page === 'commands') return <CommandsPage bot={botRef(bot)} color={bot.color} />
+  if (page === 'approvals') return <ApprovalsPage bot={botRef(bot)} />
   switch (page) {
     case 'skills':
       return <SkillsPage key={memoryOwner(self)} owner={memoryOwner(self)} color={self.color} />

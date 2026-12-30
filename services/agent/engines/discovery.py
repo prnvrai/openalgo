@@ -39,7 +39,8 @@ waits on a probe and returns::
           "update_command": str | None,   # set when outdated
           "sandbox_blocked": bool,        # the CLI's own sandbox refused to start (Linux)
           "sign_in_kind": "terminal" | "device" | "pasted_code",
-          "sign_in_command": str | None,  # absolute path, server prefix when needed
+          "sign_in_command": str | None,  # absolute path, server prefix when needed;
+                                          # None while the spec's refuse holds
           "sign_out_command": str | None,
           "command_prompt_forms": {str: str},  # Windows: a command above -> its Command Prompt form
           "docs_url": str,
@@ -74,15 +75,16 @@ import re
 import shlex
 import sys
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from subprocess import list2cmdline
 from typing import Any
 
-from services.agent import events
-from services.agent.engines import procs
+from services.agent import clock_bell, events
+from services.agent.engines import keys as engine_keys
+from services.agent.engines import procs, standalone
 from services.agent.engines.acp import sessions as engine_sessions
 from services.agent.engines.models import EngineModels, engine_models, outdated_models
 from services.agent.engines.models import forget as forget_models
@@ -105,6 +107,7 @@ from services.agent.engines.spec import (
     current_platform,
     follow_versions,
     get_spec,
+    known_engines,
 )
 from services.agent.engines.status import SignInStatus, check_sign_in
 from utils import real_threading
@@ -281,7 +284,9 @@ def login_shell_path(source: Mapping[str, str] | None = None) -> list[str]:
 def build_search_path(
     source: Mapping[str, str] | None = None, *, login_shell: bool = True
 ) -> tuple[str, ...]:
-    """``PATH``, then the login shell's ``PATH``, then known folders that exist.
+    """``PATH``, then the login shell's ``PATH``, then known folders that exist,
+    then the folder of each engine program OpenAlgo installed for itself whose
+    program still matches its pin (:mod:`services.agent.engines.standalone`).
 
     Blocks for up to :data:`LOGIN_SHELL_TIMEOUT_S`; call from a real thread.
     """
@@ -290,6 +295,7 @@ def build_search_path(
     if login_shell:
         entries.extend(login_shell_path(source))
     entries.extend(str(folder) for folder in known_folders(source=source) if folder.is_dir())
+    entries.extend(str(folder) for folder in standalone.verified_folders(source=source))
     seen: set[str] = set()
     out: list[str] = []
     for entry in entries:
@@ -817,10 +823,12 @@ def probe_engine(
     cli_path: str | None = None,
     source: Mapping[str, str] | None = None,
     fresh_models: bool = False,
+    refetch_models: bool = False,
 ) -> EngineState:
     """Find, resolve, version and status one engine, and list its models. Real
     threads only; never raises for a CLI's own failure. ``fresh_models`` asks
-    the CLI for its models even when a list is kept."""
+    the CLI for its models even when a list is kept; ``refetch_models`` has it
+    read its own model catalog again first (``ModelList.refresh``)."""
     source = os.environ if source is None else source
     dirs = list(dirs)
     found = tuple(str(path) for path in find_candidates(spec, dirs, source=source))
@@ -843,7 +851,7 @@ def probe_engine(
     if isinstance(chosen, EngineState):
         return replace(chosen, candidates=found, cli_path=cli_path)
     spec = spec.at_version(chosen.version)
-    status_env = child_env(spec, "status", search_path=search, tmp_dir=tmp, source=source)
+    status_env = engine_env(spec, "status", search_path=search, tmp_dir=tmp, source=source)
 
     in_place = can_update_in_place(chosen.path)
     reason = None
@@ -860,9 +868,11 @@ def probe_engine(
             spec,
             chosen.argv,
             signed_in=sign_in.signed_in,
-            env=child_env(spec, "models", search_path=search, tmp_dir=tmp, source=source),
+            env=engine_env(spec, "models", search_path=search, tmp_dir=tmp, source=source),
             cwd=cwd,
             fresh=fresh_models,
+            version=chosen.version,
+            refetch=refetch_models,
         )
         if spec.models.signs_in and sign_in.signed_in is True:
             sign_in = signed_in_by_models(spec, sign_in, models)
@@ -919,6 +929,8 @@ class _Generation:
     cli_paths: tuple[tuple[str, str], ...]
     checked_at: float
     checked_mono: float
+    #: When its first program was asked: what changed after this may not show in it.
+    began_at: float
 
 
 _state_lock = real_threading.Lock()
@@ -929,6 +941,8 @@ _idle = real_threading.Event()
 _idle.set()
 _follow_up: tuple[tuple[tuple[str, str], ...], bool] | None = None
 _invalidated = False
+#: The kinds whose next check refetches their model catalog.
+_refetch_due: set[str] = set()
 #: ``(kind, *argv)``: when a status answer last let a turn start.
 _turn_passed: dict[tuple[str, ...], float] = {}
 
@@ -939,7 +953,11 @@ def _paths_key(cli_paths: Mapping[str, str] | None) -> tuple[tuple[str, str], ..
 
 def saved_cli_paths(settings: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     """``{kind: path}`` for the engines whose ``agent_db.engine_settings`` row saves a path."""
-    return {kind: saved["cli_path"] for kind, saved in settings.items() if saved.get("cli_path")}
+    return {
+        kind: saved["cli_path"]
+        for kind, saved in known_engines(settings).items()
+        if saved.get("cli_path")
+    }
 
 
 def unavailable_reason(spec: EngineSpec, platform: str | None = None) -> str | None:
@@ -971,6 +989,9 @@ def never_runs_here(spec: EngineSpec, platform: str | None = None) -> str | None
 def _probe_all(cli_paths: Mapping[str, str], rescan: bool, forced: bool) -> tuple[EngineState, ...]:
     specs = all_specs()
     dirs = search_path(rebuild=rescan)
+    with _state_lock:
+        refetch = frozenset(_refetch_due)
+        _refetch_due.clear()
     states = []
     for spec in specs:
         probe_worker.run_urgent()
@@ -983,7 +1004,11 @@ def _probe_all(cli_paths: Mapping[str, str], rescan: bool, forced: bool) -> tupl
         try:
             states.append(
                 probe_engine(
-                    spec, dirs=dirs, cli_path=cli_paths.get(spec.kind), fresh_models=forced
+                    spec,
+                    dirs=dirs,
+                    cli_path=cli_paths.get(spec.kind),
+                    fresh_models=forced,
+                    refetch_models=spec.kind in refetch,
                 )
             )
         except Exception:
@@ -1002,9 +1027,10 @@ def _probe_all(cli_paths: Mapping[str, str], rescan: bool, forced: bool) -> tupl
 
 def _refresh(key: tuple[tuple[str, str], ...], rescan: bool, forced: bool) -> None:
     global _generation, _in_flight, _follow_up
+    began_at = time.time()
     try:
         states = _probe_all(dict(key), rescan, forced)
-        generation = _Generation(states, key, time.time(), time.monotonic())
+        generation = _Generation(states, key, time.time(), time.monotonic(), began_at)
         with _state_lock:
             _generation = generation
             follow_versions({state.kind: state.version for state in states})
@@ -1022,6 +1048,7 @@ def _refresh(key: tuple[tuple[str, str], ...], rescan: bool, forced: bool) -> No
             probe_worker.submit(lambda: _refresh(*follow, True))
         else:
             events.engines_checked()
+            clock_bell.ring_from_any_thread()
 
 
 def snapshot(cli_paths: Mapping[str, str] | None = None) -> Snapshot:
@@ -1055,36 +1082,57 @@ def snapshot(cli_paths: Mapping[str, str] | None = None) -> Snapshot:
     )
 
 
-def request_refresh(cli_paths: Mapping[str, str] | None = None, *, rescan: bool = True) -> bool:
+def request_refresh(
+    cli_paths: Mapping[str, str] | None = None,
+    *,
+    rescan: bool = True,
+    refetch: Collection[str] = (),
+    forced: bool = True,
+) -> bool:
     """Force a refresh ("Check again", a sign-in, a sign-out, a saved path).
 
     Returns True when a refresh started now. While one is running, exactly one
     more is queued to start after it, however many callers ask. ``rescan``
-    rebuilds the search path, the login-shell probe included. Every CLI that
-    lists its models is asked for them again.
+    rebuilds the search path, the login-shell probe included. With ``forced``
+    every CLI that lists its models is asked for them again; the kinds in
+    ``refetch`` are, and read their own model catalog again first.
     """
     global _in_flight, _follow_up, _invalidated
     key = _paths_key(cli_paths)
     with _state_lock:
+        _refetch_due.update(refetch)
         if _in_flight:
             _follow_up = (key, rescan or bool(_follow_up and _follow_up[1]))
             return False
         _in_flight = True
         _idle.clear()
         _invalidated = False
-    probe_worker.submit(lambda: _refresh(key, rescan, True))
+    probe_worker.submit(lambda: _refresh(key, rescan, forced))
     return True
 
 
 def wait_for_refresh(timeout: float) -> bool:
     """Wait for a refresh already running, and any queued after it, to publish; start none.
 
-    Polls through ``real_threading.wait_for``, so a greenlet may wait.
+    Waits through ``real_threading.wait_for``, so a greenlet may wait.
 
     Returns:
         True once no refresh runs, False when ``timeout`` passed first.
     """
     return bool(real_threading.wait_for(_idle, timeout))
+
+
+def refreshing() -> bool:
+    """Whether a refresh runs now or is queued behind one."""
+    with _state_lock:
+        return _in_flight
+
+
+def checked_since(at: float) -> bool:
+    """Whether the last refresh that ended had begun at ``at`` (``time.time()``) or later,
+    so what it found holds what the trader did before then."""
+    with _state_lock:
+        return _generation is not None and _generation.began_at >= at
 
 
 def invalidate() -> None:
@@ -1109,16 +1157,32 @@ def reset_state() -> None:
         _idle.set()
         _follow_up = None
         _invalidated = False
+        _refetch_due.clear()
         _turn_passed.clear()
 
 
+def engine_env(
+    spec: EngineSpec,
+    purpose: str,
+    *,
+    search_path: str,
+    tmp_dir: Path | None,
+    source: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """``procs.child_env`` and the keys the trader saved for ``spec``
+    (:mod:`services.agent.engines.keys`), for every purpose but a version probe."""
+    env = child_env(spec, purpose, search_path=search_path, tmp_dir=tmp_dir, source=source)
+    env.update(engine_keys.for_child(spec, purpose))
+    return env
+
+
 def env_for(spec: EngineSpec, purpose: str, *, tmp_dir: Path | None) -> dict[str, str]:
-    """``procs.child_env`` with the cached search path as ``PATH``.
+    """:func:`engine_env` with the cached search path as ``PATH``.
 
     The first call builds the search path, which can take seconds: real
     threads only.
     """
-    return child_env(spec, purpose, search_path=os.pathsep.join(search_path()), tmp_dir=tmp_dir)
+    return engine_env(spec, purpose, search_path=os.pathsep.join(search_path()), tmp_dir=tmp_dir)
 
 
 def turn_refusal(spec: EngineSpec, argv: Sequence[str], *, tmp_dir: Path) -> str | None:
@@ -1134,6 +1198,9 @@ def turn_refusal(spec: EngineSpec, argv: Sequence[str], *, tmp_dir: Path) -> str
     Raises:
         ScratchRootError: The probe folder could not be made.
     """
+    unopened = engine_keys.refusal(spec)
+    if unopened is not None:
+        return unopened
     check = spec.status
     if check is None:
         return None
@@ -1596,6 +1663,26 @@ def own_sign_in(spec: EngineSpec, *, out: bool = False) -> str:
     return f"the sign-{'out' if out else 'in'} command Agent settings shows for {spec.title}"
 
 
+def installed_sign_in(spec: EngineSpec, ctx: CommandContext, *, dirs: Iterable[str]) -> str | None:
+    """The terminal sign-in Agent settings shows in ``ctx`` for ``spec``'s program
+    found in ``dirs``, for the release it reports (:meth:`EngineSpec.at_version`),
+    or None when none is found or answers. Runs only ``--version``, so no sign-in
+    or server of the program's own starts. Real threads only."""
+    dirs = list(dirs)
+    found = find_candidates(spec, dirs, source=os.environ)
+    if not found:
+        return None
+    try:
+        cwd, tmp = probe_dirs()
+        env = child_env(spec, "version", search_path=os.pathsep.join(dirs), tmp_dir=tmp)
+    except ScratchRootError:
+        return None
+    chosen = _choose_copy(spec, found, dirs=dirs, source=os.environ, env=env, cwd=cwd)
+    if isinstance(chosen, EngineState):
+        return None
+    return sign_in_command(spec.at_version(chosen.version), str(chosen.path), ctx)
+
+
 def sign_out_command(
     spec: EngineSpec, path: str | None, ctx: CommandContext, *, spoken: bool = False
 ) -> str | None:
@@ -1639,10 +1726,12 @@ def _iso(stamp: float | None) -> str | None:
     return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _model_option(model: EngineModel) -> dict[str, str]:
-    option = {"id": model.id, "label": model.label}
+def _model_option(model: EngineModel) -> dict[str, Any]:
+    option: dict[str, Any] = {"id": model.id, "label": model.label}
     if model.group:
         option["group"] = model.group
+    if model.levels:
+        option["levels"] = list(model.levels)
     return option
 
 
@@ -1705,7 +1794,11 @@ def _row(spec: EngineSpec, state: EngineState | None, ctx: CommandContext) -> di
             else None
         ),
         sandbox_blocked=state.sandbox_blocked,
-        sign_in_command=sign_in_command(spec, state.path, ctx) if state.installed else None,
+        sign_in_command=(
+            sign_in_command(spec, state.path, ctx)
+            if state.installed and not (sign_in and sign_in.refused)
+            else None
+        ),
         sign_out_command=sign_out_command(spec, state.path, ctx) if state.installed else None,
         command_prompt_forms=command_prompt_forms(spec, state, ctx),
         models=_models_row(state.models),

@@ -61,6 +61,7 @@ CODEX_CODE = "0CSG-0IXIM"
 OFF_ALLOWLIST_HOST = "evil.example"
 
 SNAPSHOT_KEYS = {
+    "switched_off",
     "kind",
     "title",
     "available",
@@ -77,7 +78,15 @@ SNAPSHOT_KEYS = {
     "confinement",
     "changed_since_test",
     "retesting",
-    "last_retest",
+    "testing",
+    "test_waiting",
+    "last_test",
+    "test_refusal",
+    "tests_after_sign_in",
+    "test_paid_with",
+    "set_up_step",
+    "signing_in",
+    "checking",
     "confinement_reason",
     "loads_personal_instructions",
     "tripped_by",
@@ -94,6 +103,8 @@ SNAPSHOT_KEYS = {
     "sign_ins",
     "can_sign_out",
     "signs_in_own_home",
+    "own_copy",
+    "keys",
     "link_hosts",
     "docs_url",
     "models",
@@ -101,6 +112,7 @@ SNAPSHOT_KEYS = {
     "test_model",
     "test_note",
     "checked_at",
+    "command_sandbox",
 }
 FLOW_KEYS = {"kind", "flow_id", "state", "verification_url", "user_code", "expires_at", "message"}
 
@@ -109,9 +121,11 @@ _NO_BODY = object()
 
 @pytest.fixture
 def store(monkeypatch, tmp_path):
-    """``agent_db`` on a scratch SQLite file holding only ``ag_engine``."""
+    """``agent_db`` on a scratch SQLite file holding only the engines and the models."""
     engine = create_engine(f"sqlite:///{(tmp_path / 'agent.db').as_posix()}", poolclass=NullPool)
     agent_db.AgEngine.__table__.create(engine)
+    agent_db.AgProviderModel.__table__.create(engine)
+    agent_db.AgEngineSession.__table__.create(engine)
     session = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
     monkeypatch.setattr(agent_db, "db_session", session)
     yield session
@@ -232,6 +246,7 @@ ROUTES = (
     ("get", f"{ENGINES}/codex/sign-in"),
     ("delete", f"{ENGINES}/codex/sign-in"),
     ("post", f"{ENGINES}/codex/sign-out"),
+    ("post", f"{ENGINES}/codex/set-up"),
 )
 
 
@@ -317,6 +332,7 @@ def test_the_listing_has_the_engine_snapshot_shape(client, engines):
     for row in listing["engines"]:
         assert set(row) == SNAPSHOT_KEYS, row["kind"]
         assert row["confinement"] == "untested" and row["changed_since_test"] is False
+        assert row["command_sandbox"] is None
         assert row["cli_path"] is None
         assert row["enabled"] is False
         assert isinstance(row["checked_at"], int) and row["checked_at"] >= int(started) - 1
@@ -461,6 +477,8 @@ def test_an_engines_folder_windows_will_not_make_private_keeps_only_antigravity_
         in (after["antigravity"]["reason"])
     )
     assert "The other engines are not affected." in after["antigravity"]["reason"]
+    assert before["antigravity"]["sign_in_command"] is not None
+    assert after["antigravity"]["sign_in_command"] is None
     for kind in ("claude_code", "opencode"):
         assert {key: after[kind][key] for key in kept} == {key: before[kind][key] for key in kept}
     assert after["codex"]["installed"] is True and after["codex"]["available"] is True

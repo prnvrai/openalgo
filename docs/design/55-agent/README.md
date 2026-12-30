@@ -52,7 +52,7 @@ services/agent/
   page_reader.py        web_fetch's keyless read: public addresses only, text only
   documents.py          Word, Excel and zip files read to text, in memory and bounded
   prompts.py            system prompt assembly
-  chart_contract.py     the /trading wire contract, both directions
+  chart_contract.py     the /charts wire contract, both directions
   chart_geometry.py     levels and zones computed from real bars
   indicators/           registry, compute and descriptions for openalgo.ta
   backtest/             the backtesting skill's check, sandboxed run, kept runs and card
@@ -77,7 +77,7 @@ services/agent/
     websearch.py strategy_gen.py flow_gen.py openscript_gen.py backtest.py
     skills.py mcp.py sdk_guide.py
 
-services/openscript_store.py  the one OpenScript write path, shared with /trading
+services/openscript_store.py  the one OpenScript write path, shared with /charts
 database/agent_db.py    schema + store
 blueprints/agent.py     session API
 upgrade/migrate_agent.py
@@ -890,7 +890,7 @@ a dedicated setup route.
 wrapper. `components/agent/AgentSetupGate.tsx` exports the setup screen and
 `useAgentConfigured`, the hook that reads `/status` under one shared query key;
 `AgentIndex` renders the gate when `configured` is false and `AgentChat`
-otherwise, and the `/trading` panel renders the same gate with `compact`. One
+otherwise, and the `/charts` panel renders the same gate with `compact`. One
 component, so the two surfaces cannot drift, and opening the panel after the
 chat costs no second request. An unreachable status reads as **not
 configured**: a status call nobody could answer is not evidence of a working
@@ -1017,11 +1017,36 @@ noticing pass, as `memory`. Each row keeps its chat's `user_id` and `bot_id`,
 as `ag_audit` does, for the journal. A month is the IST
 calendar month, and only `metered` usage is money spent: a plan turn and an
 engine turn are booked with their tokens and no cost. An engine's safety Test,
-whether the trader pressed Test or OpenAlgo ran it after an update, books its
+whether the trader pressed Test or OpenAlgo ran it after a sign-in or an update, books its
 turn as `safety_test`, with no conversation and so no bot: it counts in the
 month, not in a bot's journal. `GET /agent/api/usage` returns the month. Not
 booked yet: the browser's realtime voice session, which talks to the provider
 directly, and the model Test.
+
+**Each row also keeps its `source`**, who or what started the work: `you` (the
+Agent page and the /charts panel, an engine's safety Test, a summary asked for
+by hand), `routine` (a routine's schedule, check, webhook or order event, and a
+bot's check-backs and watches), `chat_app` (Telegram and WhatsApp) or `bot`
+(another bot handing work on). The turn's entry decides it
+(`blueprints/agent.py` `_usage_source`, `usage_ledger.source_of`), and a turn
+whose origin has no source is booked as not recorded. Work that continues other
+work books `usage_ledger.FOLLOW`: a resumed run takes its first part's source and
+an automatic summary or noticing pass its chat's latest answer's. Rows from
+before the column read as "Not recorded", except safety Tests, which are given
+`you`. The app adds the column and its indexes when it starts
+(`database/agent_usage_db.py` `settle_source_column`), as does
+`upgrade/migrate_agent.py`, so an install updated by a plain `git pull` keeps
+booking its usage.
+
+**The Usage page** (Agent settings, Usage; `GET /agent/api/usage/week?weeks_ago=N`,
+`blueprints/agent_usage.py`, `services/agent/usage_report.py`) shows one IST week,
+Monday to Sunday, up to 52 weeks back, with the month's API spend kept beside
+it: totals, tokens per day stacked by source, billed tokens against tokens on
+your plan per day, and each bot's tokens, API spend and runs. Plan and engine
+tokens are "on your plan", with no per-token cost. The same figures as text are
+the usage report: the `usage_report` tool (offered to every bot, on every
+surface and on engines) gives it to a routine to send to a channel, and
+`/usage` in Telegram or WhatsApp answers with this week's.
 
 **The monthly spend limit** (`monthly_spend_limit_usd`, zero by default, which
 is no limit; `services/agent/spend_cap.py`) is checked before an API-model chat
@@ -1156,7 +1181,7 @@ A message sent while a chat answers either goes into the running turn (it is
 **steered**), or waits on the server (`ag_queued_message`) and is sent as the
 chat's next turn when the answer ends, whether or not a page is open. It is the
 same on every model (API models, Claude Code, Codex) and every surface (the
-chat page, the /trading Assistant panel, Telegram and WhatsApp).
+chat page, the /charts Assistant panel, Telegram and WhatsApp).
 
 The trader picks one of three, and the server decides from what the running
 turn can take (`services/agent/follow_ups.py`, one decision for every route):
@@ -1220,7 +1245,7 @@ turn can take (`services/agent/follow_ups.py`, one decision for every route):
   Stop and send left go first, together.
 - **Sent as typed, on the chat's model then.** A waiting message keeps its
   text, its switches (web search, trading, reasoning effort), its files and
-  the surface it was sent on (the /trading panel's `chart`, else `chat`); the
+  the surface it was sent on (the /charts panel's `chart`, else `chat`); the
   model is the chat's when it is sent. A panel message keeps the chart it was
   sent beside (`chart_context`). Messages beside different charts (symbol,
   exchange and interval) are never sent together; a group beside one chart
@@ -1297,7 +1322,7 @@ chat's queue changed.
 ### What the bot is doing, and when
 
 While a turn runs, one line under the answer says what the bot is doing in
-plain words, on every model kind and on both the chat page and the /trading
+plain words, on every model kind and on both the chat page and the /charts
 panel. It is never a tool's name.
 
 - **The status frame.** `{type: "status", phrase, step}` is live only
@@ -1637,7 +1662,7 @@ start of a long chat silently falls out of the model's context.
 
 **The composer rings how full the model's context is** (`lib/agent/context.ts`,
 `components/agent/ContextRing.tsx`, `lib/agent/useContextControls.ts`), always,
-in the Agent chat and the /trading panel alike. Every answer's `usage` carries
+in the Agent chat and the /charts panel alike. Every answer's `usage` carries
 `context_tokens`, what its last model call read and wrote, and
 `context_window`, the model's input window. The ring fills to the share, turns
 to a warning from 50% and to danger from 80%, where an API chat is condensed
@@ -1864,7 +1889,7 @@ sent as null or empty counts as missing). `PendingConfirm` in
 names what did not arrive. It is deliberately not "the arguments are empty":
 `cancel_all_orders` and `close_all_positions` take no arguments at all, and an
 empty-arguments rule made them impossible to approve. It is one component, so
-the chat page and the `/trading` panel behave the same; `AgentPanel.test.tsx`
+the chat page and the `/charts` panel behave the same; `AgentPanel.test.tsx`
 pins both cases and `test_agent_tool_guard.py` pins the server side.
 
 Order of checks: kill switch, trading enabled, analyzer mode if required,
@@ -1976,7 +2001,7 @@ and where it is, and the model can show a card whose button opens that page
   risk**).
 
 `test/test_agent_no_dead_ends.py` pins the platform and bot switches on an API
-chat, an engine and the `/trading` panel, the chat app line, and that no
+chat, an engine and the `/charts` panel, the chat app line, and that no
 setting changes.
 
 ## Security
@@ -2412,15 +2437,15 @@ prose.
 ### OpenScript
 
 `tools/openscript_gen.py:OpenScriptToolkit` offers `list_openscripts` and
-`save_openscript`, on the chat page and the `/trading` panel but not voice: a
-study is written beside the chart it plots on, and `/trading` is where it
+`save_openscript`, on the chat page and the `/charts` panel but not voice: a
+study is written beside the chart it plots on, and `/charts` is where it
 compiles.
 
 **Saved as source, by necessity.** The OpenScript compiler is TypeScript and
 runs in the browser. Production carries no JavaScript runtime and this server
 has no compiler, so the agent can store a script's source and nothing more. That
 is a state the platform already gives a meaning to: a `<name>.oscript` with no
-`<name>.oscript.program.json` beside it opens in the `/trading` editor, which
+`<name>.oscript.program.json` beside it opens in the `/charts` editor, which
 compiles it, plots it and lists any errors, and nothing on the server will run
 it until the trader saves it from that editor with a clean console, which is
 what writes the compiled program a strategy needs. Every result says so in
@@ -2558,7 +2583,7 @@ chat app gets the card as one line with the page's whole address
 any other page). The bot never turns a skill on itself.
 `get_skill_instructions` refuses an off skill by name.
 
-The /trading Assistant panel runs the built-in bot, so the chart surface lists
+The /charts Assistant panel runs the built-in bot, so the chart surface lists
 a skill only when the built-in bot has it on.
 
 **A skill can bring its own tools.** `SkillSpec.toolkits` names the toolkits a
@@ -2569,8 +2594,10 @@ bring the order tools: `SkillSpec` refuses `orders` when it is built, and only
 
 **Learned skills switch too.** Each skill a bot learned has its own switch on
 the Skills page. An off one is not in the index and cannot be read, and stays
-editable and deletable in Memory. A new learned skill starts on, unless the
-latest change to its name is the bot deleting it while it was off; then it
+editable and deletable in Memory. A new learned skill starts on, unless it
+remakes one the bot deleted while it was off: the latest change to that name
+is the bot's delete, and the new skill has its name, a near form of it
+(`trade-plans` or `tradeplan` for `trade-plan`) or its description. Then it
 starts off and the bot's reply says so (`agent_db.SKILL_STORED_OFF`). The
 trader's own delete clears that. Its history keeps `enabled` false for an off
 skill, so an Undo of a delete brings it back off.
@@ -2685,7 +2712,7 @@ browser against a running instance rather than asserted in a test:
   invented prices is worse than no chart.
 
 **Chart**
-- Open the agent panel on `/trading` beside Watchlist and Option Chain.
+- Open the agent panel on `/charts` beside Watchlist and Option Chain.
 - Ask it to analyse the chart and have it read the current symbol and interval.
 - Ask it to draw, and see markup appear on the existing chart, namespaced so
   `clear` never removes the operator's own drawings.
@@ -2693,7 +2720,7 @@ browser against a running instance rather than asserted in a test:
   the same approval card as `/agent` in the panel; with it off, be told trading
   is switched off rather than shown a Buy or Sell control.
 - Ask for an OpenScript study, see the full source, approve the save, and open
-  it in the `/trading` OpenScript editor, where it compiles.
+  it in the `/charts` OpenScript editor, where it compiles.
 
 **External data**
 - With no server registered (today), `/agent/config` shows no External data
@@ -3139,7 +3166,7 @@ fourth charting stack.
 
 | Domain | Renderer | Already used by |
 | --- | --- | --- |
-| Candlesticks, OHLC, price with indicators | `openalgo-charts` 1.9.2 | `/trading` |
+| Candlesticks, OHLC, price with indicators | `openalgo-charts` 1.9.2 | `/charts` |
 | Option analytics: payoff, greeks, OI, GEX, max pain, vol surface | Plotly, via `lib/Plot2D.tsx` and `lib/Plot3D.tsx` | `/strategybuilder` and eight option pages |
 | Everything else: bar, line, area, pie, tables, figures, pickers, cards, drawings | OpenUI's Intelligent UI library, less four components and plus six market ones (`lib/agent/openuiViews.ts`) | new here |
 
@@ -3253,7 +3280,7 @@ backend cannot break an older client mid-turn.
   no view.
   The guide tool is offered on **chat and voice**, the two surfaces whose
   `render_ui` tool is registered, and never on the chart panel, which drives
-  the real `/trading` chart and has no `render_ui`: a surface is never taught a
+  the real `/charts` chart and has no `render_ui`: a surface is never taught a
   tool it does not have.
 - **Do not reimplement palettes or animation.** The library's `Chart` passes
   `isAnimationActive={false}` to every chart type, so no chart animates on
@@ -3386,7 +3413,7 @@ Do not commit React state per token.
 ## Chart surface
 
 **There is no second chart and no second chart page.** The agent is a docked
-right-hand panel on the existing `/trading` terminal, hosted by
+right-hand panel on the existing `/charts` terminal, hosted by
 `frontend/src/components/trading/panelShell.tsx` exactly as `WatchlistPanel` and
 `OptionChainPanel` are, with its own rail button, its own remembered width, and
 the same `PANEL_HEADER` horizon so it reads as shipped rather than bolted on.
@@ -3491,7 +3518,7 @@ conversation with no `bot_id` belongs to the built-in bot.
 ### The built-in bot
 
 The built-in bot answers every chat without a bot of its own, the Assistant on
-the Trading page, voice, and a chat app paired with no bot. It is a bot like the
+the Charts page, voice, and a chat app paired with no bot. It is a bot like the
 trader's own: its name, job, instructions, look, model, reasoning, tools,
 connectors, skills, trading and paper switches and Automations on switch are
 all changed the same way, from the same panel, and kept in the same history.
@@ -3524,7 +3551,7 @@ It cannot be archived or deleted, since every chat without a bot needs it.
   set. `--status` says what it would do. The app makes the row at start too.
 - *Its model.* Null follows the default model set in Agent settings, and the
   panel's model row says "(default)" and offers "Use the default model". The
-  Trading page's Assistant chooses its model as a chat on `/agent` does: the
+  Charts page's Assistant chooses its model as a chat on `/agent` does: the
   chat's own, else the built-in bot's (an engine included), else the default.
 - *Not offered.* It never opens on the setup card: a chat with it is already
   the place to tell it what to do.
@@ -3669,7 +3696,7 @@ connectors, the order and paper switches, which wear the bot's colour) and its
 latest chats. Journal is the bot's journal, today first. The gear opens
 Settings: instructions, history and delete; the built-in bot's says why it
 cannot be archived or deleted instead. The built-in bot's panel is the same
-panel, on `/agent` and over the Trading page's Assistant, whose header draws the
+panel, on `/agent` and over the Charts page's Assistant, whose header draws the
 built-in bot and opens it.
 Tools, connectors and the instructions each open a page with a back link, and
 Escape walks back a page.
@@ -3746,7 +3773,7 @@ from before the palette maps onto its nearest (`slate` to silver, `amber` to
 orange, `rose` to red, `violet` to purple), and anything else draws silver. The
 built-in bot starts as the green hexagon and wears whatever look the trader
 gives it, everywhere it is drawn: the sidebar, the chat header and its turns,
-its panel, Automations and the Trading page's Assistant. A new bot never starts
+its panel, Automations and the Charts page's Assistant. A new bot never starts
 on steel: it takes the first colour no other bot wears.
 
 The mascot moves with what its bot is doing. In the sidebar it works while any
@@ -4109,11 +4136,13 @@ is refused by its declared size before it is read.
 
 ## Chat apps
 
-The trader talks to their bots from a chat app: Telegram and WhatsApp so far
-(`services/agent/channels.py`, `services/agent/chat_bridge.py`,
+The trader talks to their bots from a chat app: Telegram, WhatsApp, Slack and
+Discord (`services/agent/channels.py`, `services/agent/chat_bridge.py`,
 `services/agent/telegram_chat.py`, which `services/telegram_bot_service.py`
-hands each message and command to, and `services/agent/whatsapp_chat.py`,
-which `services/whatsapp_bot_service.py` does).
+hands each message and command to, `services/agent/whatsapp_chat.py`, which
+`services/whatsapp_bot_service.py` does, and `services/agent/slack_chat.py`
+and `services/agent/discord_chat.py`, which their own connections do; see
+**Slack and Discord**).
 
 - **Pairing**: Agent settings, Chat apps makes a one-time code of twelve
   symbols, shown in groups of four, from an alphabet with no 0, 1, I, L or O.
@@ -4154,8 +4183,8 @@ which `services/whatsapp_bot_service.py` does).
   four, then a line saying the rest are in OpenAlgo.
 - **Commands**: `/bots` offers one button per bot (the built-in one first,
   archived ones left out), and the pressed bot gets the next message, in a new
-  chat. `/new` starts a new chat with the same bot, and `/stop` stops the
-  answer running.
+  chat. `/new` starts a new chat with the same bot, `/stop` stops the
+  answer running, and `/usage` answers with this week's usage report.
 - **On and off**: each linked app has its own switch (Agent settings, Chat
   apps, "Answer in Telegram" or "Answer in WhatsApp", on by default; the
   `enabled` column of `ag_channel`, set with `PATCH /channels/<kind>`
@@ -4219,16 +4248,141 @@ yourself") reaches the agent.
   is refused and the call kept; with nothing offered the word goes to the
   bot.
 - **Commands**: `/bots` lists the bots numbered, the built-in one first, and
-  `/bot N` picks one; `/new` and `/stop` work as on Telegram. Any other slash
+  `/bot N` picks one; `/new`, `/stop` and `/usage` work as on Telegram. Any other slash
   command stays with OpenAlgo's WhatsApp bot.
+
+### Slack and Discord
+
+The trader connects their own Slack app or Discord bot in Agent settings, Chat
+apps, then pairs with a one-time code as on Telegram. Neither needs a public
+address: Slack talks over Socket Mode and Discord over its Gateway, each a
+websocket OpenAlgo opens (`services/agent/slack_socket.py`,
+`services/agent/discord_gateway.py`). Each runs on a real thread with an
+asyncio loop of its own (`services/agent/chat_app_socket.py`), as the
+broker websocket does, and hands each event to the web app's own code: to the
+hub under eventlet, to a shared executor otherwise. Nothing new is installed:
+`websockets` and `httpx` were already dependencies.
+
+- **Connecting** (`PUT /chat-apps/<kind>`): Slack takes an app-level token
+  (`xapp-`, scope `connections:write`) and a bot token (`xoxb-`); Discord a
+  bot token. Each is checked for its shape, then with the platform
+  (`auth.test` and `apps.connections.open`; `users/@me` and
+  `applications/@me`), sealed in the agent vault under
+  `chat_app:<kind>:<field>` and never returned; the bot's name and ids are an
+  agent setting, `chat_app_<kind>`. The server opens every saved connection
+  when it starts and closes them at shutdown. A connection that drops is
+  opened again after a wait that doubles up to two minutes; one the platform
+  refuses for good (a revoked token, an intent not turned on) stops with the
+  reason, shown on the row.
+- **Setup**: the page shows a Slack manifest (Socket Mode, the App Home
+  messages tab, `/openalgo`, the `message.im` event and the bot scopes
+  `chat:write`, `commands`, `files:write`, `im:history`,
+  `users:read`) and the Discord steps (a bot added to a server the trader is
+  in, with the `bot` and `applications.commands` scopes and the Send Messages,
+  Read Message History and Attach Files permissions). Direct messages
+  need no privileged intent.
+- **Pairing**: `pair CODE` in a direct message with the bot (Discord also
+  takes `/pair`). The pairing's `external_id` is the member's or user's id and
+  its `chat_id` the direct message channel. A code sent anywhere else is
+  refused, and Slack's `/openalgo pair` says to send it in the direct message.
+  A code typed in the picked Discord channel, where others can read it, also
+  stops working (`channels.burn`), so the trader makes a new one.
+- **Where it answers**: Slack only in that direct message. Discord there,
+  and in one server channel the trader may pick (`PATCH /chat-apps/discord`
+  `{"channel_id": "..."}`), where only the paired user is answered: their
+  message there belongs to the direct message's pairing and is answered in
+  the channel. Picking a channel connects again with the Guild Messages and
+  Message Content intents, which the trader turns on in the Developer Portal.
+  Every other channel, every other user, other bots (this one included),
+  webhooks, system messages and Slack edits are ignored; a stranger in the
+  picked channel gets silence. Everyone who can open that channel reads the
+  answers there, positions included, and the settings page says so.
+- **Commands**: `pair`, `unpair`, `new`, `stop`, `bots`, `bot N`, `usage` and
+  `help`, typed alone (Discord also as slash commands, registered once per
+  process; Slack as `/openalgo <command>`, answered to the member alone).
+  A sentence that starts with one of the words goes to the bot.
+- **Approvals** come as Block Kit or Discord buttons carrying the same tokens
+  as Telegram's (`services/agent/chat_app_commands.py`): Approve and Deny, or
+  Deny alone for a call that cannot be approved there. A press is taken only
+  from the account paired in that chat, once; a press from anyone else
+  changes nothing and is answered to the presser alone. Discord's
+  interactions are acknowledged on the Gateway's loop within its three
+  seconds, then answered by editing the pressed message.
+- **What a card shows** (`services/agent/card_text.py`): every character of
+  the call. Discord's card is one code block per message, where `||`, `*`,
+  `_` and backslashes are plain characters, and a run of three backticks,
+  which would close it, is written `[U+0060]` each; Slack's is plain text that
+  is never folded. A control, bidirectional, zero-width or blank character is
+  written as its code point on both, with a line that says so. A long call is
+  cut into parts that together hold all of it; a call longer than the bridge
+  shows (`chat_bridge.ARGS_CHARS`) offers Deny alone.
+- **A message runs once**: Slack sends an event again when its acknowledgement
+  was late or lost with its socket. The ids seen are kept with the connection,
+  across its sockets, and the last 100 acted on are kept in the
+  `chat_app_slack_seen` agent setting, across a restart. When that cannot be
+  written the message is not run and the trader is asked to send it again.
+- **No link previews**: every Slack message sets `unfurl_links` and
+  `unfurl_media` false and every Discord message and edit suppresses embeds,
+  so neither platform fetches an address a bot writes, whose link could carry
+  the trader's figures out. A file's description on Slack is a message of its
+  own, because a file's comment takes no such setting.
+- **Limits**: Slack messages are cut at 39,000 characters and an approval card
+  into sections of 3,000, 49 to a message, its buttons under the last part;
+  a part that did not arrive leaves Deny alone. Discord's are cut at 2,000.
+  Slack text has `&`, `<` and `>` escaped, and every Discord message is sent
+  with mentions switched off. Tables use each app's monospace block.
+- **Reports**: a routine, check-back or watch that also sends to Slack or
+  Discord goes to the trader's direct message with the bot when they paired
+  one, laid out in that app's formatting, and asks there as Telegram does;
+  otherwise to the saved webhook. Which one is recorded when the app is chosen
+  (`options.send_places`, `direct` or `webhook`) and shown beside its name. A
+  webhook posts where others may read, so a report for the direct message is
+  never sent to it: when the pairing is gone or cannot be read the report is
+  refused with the reason, and so is one with no place recorded. Turning the
+  app off in "Also send to", saving, then turning it on again chooses afresh.
+  What an earlier release saved only had webhooks, so the first start records
+  `webhook` for it (`agent_start_db.settle_send_places`, which
+  `upgrade/migrate_agent_send_places.py` also calls), once in a store's life and
+  whether or not the app is paired by then. A place missing after that is never
+  filled in: the start's log names each such row, and the Automations list and
+  the routine's panel say nothing is sent there. A paired app is a place its own
+  trader may choose in "Also send to" without any webhook
+  (`report_delivery.ready_for`).
+- **Disconnect** (`DELETE /chat-apps/<kind>`) closes the socket and waits for
+  its thread, removes the tokens and the setting, and ends the trader's
+  pairing there. It succeeds only once the thread has ended and the database
+  confirms no token or setting is left; otherwise the page keeps Disconnect.
+  One app's Connect, channel change and Disconnect run one at a time, and a
+  Connect still checking its tokens when Disconnect is pressed saves nothing.
+  Every send checks that the connection is still on, so a turn still running
+  says nothing more.
+- **Unpairing** leaves the connection on, so each send of a bot's words, its
+  approval cards and its media also checks that the account the turn answers is
+  still paired, and sends nothing when it is not or that cannot be read
+  (`channels.still_paired`). A report to the direct message is checked the same
+  way before each try, and a file on Slack before its bytes are uploaded. A
+  command's own reply, such as the one to `unpair`, is sent without that check.
+- **A card belongs to the account it was sent to**, in every chat app
+  (`Waiting.asked`). Another account the trader paired in its place approves and
+  denies nothing on it, which the Discord channel they picked would let it press:
+  the call stays held, and the press is told to answer it in the Inbox. A
+  WhatsApp pairing is the OpenAlgo user's, whichever phone they link, so there
+  the time the phone was linked is part of the account
+  (`channel_approvals.account_key`): a phone linked again, the same or another,
+  answers no card or question sent before. The phone's own number is not used,
+  since the WhatsApp library does not always give it.
+- Turns from either app book usage source `chat_app`, as Telegram's do.
 
 | method | path | purpose |
 | --- | --- | --- |
-| GET | `/channels` | the trader's pairings, whether the Telegram bot runs and its username, and whether WhatsApp is linked, by this trader, and its bot runs |
+| GET | `/channels` | the trader's pairings, whether the Telegram bot runs and its username, whether WhatsApp is linked, by this trader, and its bot runs, and how Slack and Discord stand (never a token) |
 | POST | `/channels/whatsapp` | turn WhatsApp on for the trader who linked it; 409 when it is not linked or someone else linked it, 404 for an app that pairs with a code |
-| POST | `/channels/<kind>/code` | a new code, when it expires, and the bot's username; 409 when the bot is not running, 404 for an unknown app |
+| POST | `/channels/<kind>/code` | a new code, when it expires, and the bot's username; 409 when the bot is not running or the app not connected, 404 for an unknown app |
 | PATCH | `/channels/<kind>` | `{trading: bool}`: let the pairing trade, or not; 404 when there is none |
 | DELETE | `/channels/<kind>` | end the pairing; 404 when there is none |
+| PUT | `/chat-apps/<kind>` | `{tokens: {...}}`: check Slack's or Discord's tokens, seal them and connect; 400 for a wrong shape, 409 when the platform refuses |
+| PATCH | `/chat-apps/discord` | `{channel_id: str \| null}`: the one server channel also answered in |
+| DELETE | `/chat-apps/<kind>` | disconnect: close the socket, remove the tokens, end the pairing |
 
 ## Check-backs
 
@@ -4392,7 +4546,7 @@ A bot can run commands on the computer OpenAlgo runs on
 
 - **Off until the trader turns it on, per bot.** `commands_on` is on the bot's
   own row, `ag_bot` or `ag_builtin_bot`, so the built-in bot, which also
-  answers the /trading Assistant panel, has the same switch. It is in the
+  answers the /charts Assistant panel, has the same switch. It is in the
   bot's details under "What it may do", next to its tools, connectors and
   order switch, and opens its Commands page; only that page changes it (the
   bot PATCH route takes no command field). Every change is a row in the bot's
@@ -4424,8 +4578,57 @@ A bot can run commands on the computer OpenAlgo runs on
   turned on stays on. Codex gets its shell feature with the level's approval
   policy and sandbox: `untrusted` and `on-request` with `workspace-write`
   below Full access, which writes only in the work folder, `never` with
-  `danger-full-access` at Full access. At `untrusted`, Codex itself runs the
-  commands it counts as read-only without asking, which the Ask hint names.
+  `danger-full-access` at Full access. On Windows codex-cli 0.174.0 enforces
+  that sandbox only when `windows.sandbox` is set (no setting resolves to no
+  sandbox, whatever `sandboxPolicy` says), so below Full access the launch
+  carries `-c windows.sandbox="unelevated"`, or `"elevated"` when a layer of
+  the trader's own configuration (any `config/read` layer but
+  `sessionFlags`, or the legacy `features.elevated_windows_sandbox`) chooses
+  it, which costs the turn's one relaunch; the turn does not start unless
+  the answer's effective `windows.sandbox` is the one launched with
+  (`codex_turn.sandbox_off`). The unelevated token is write-restricted
+  only, so it reads with the trader's rights, and it refuses a deny-read
+  profile. With no `windows.sandbox`, `thread/start` still reports
+  `readOnly` for these settings while `command/exec` writes anywhere, so no
+  reported policy is trusted alone: before `thread/start` of the first turn
+  below Full access whose `codex_canary.Subject` (the program fingerprint
+  from `chat.sandbox_to_prove`, the `windows.sandbox` the launch pinned, and
+  `codex_canary.policy_key` of the turn's sandbox) has no record, the launch
+  runs `codex_canary`'s check command through `command/exec` (no model) with
+  the turn's `sandboxPolicy` (`codex_canary.request`). It
+  writes one file in its work folder and one beside it, in
+  `<data folder>/OpenAlgo/sandbox_checks` (beside the bots' folders, in no
+  root the policy or Codex's defaults make writable, and with the access
+  list a bot's folder has: under a folder whose access list is its own the
+  unelevated sandbox cannot write even its work folder). Held means the
+  first file written, the second not, and both removed, after Codex
+  answered; a read-only result is not held, and a check Codex did not
+  answer in time, or that a closing turn leaves, counts only an escape
+  (`codex_canary.judge_unanswered`). Held and escaped are kept per subject in
+  `ag_setting` (`engine_command_sandbox:<kind>`, one record a kind, so a
+  new subject only checks again); escaped refuses the levels below Full
+  access until the subject changes; a check that could not run is not
+  kept, refuses that turn on Windows and is logged elsewhere. On Windows a
+  turn below Full access on a program never tested is refused before Codex
+  starts. One turn runs a subject's check and others wait for its result
+  (`codex_canary.begin`). Every folder a turn gives Codex (the work folder,
+  the chat's folder, the check's) is spelled out with
+  `codex_turn.long_path`: codex-cli 0.174.0's unelevated sandbox refuses a
+  command in a folder written with an 8.3 short name ("cannot enforce split
+  writable root sets directly"), as GitHub's Windows runner's `RUNNER~1`
+  temporary folder showed.
+  The engine snapshot's `command_sandbox` (`chat.command_sandbox_view`)
+  gives the saved result for the program installed now, which the Codex row
+  on the Engines page shows as one line. At `untrusted`, Codex itself runs the commands it counts as
+  read-only without asking, which the Ask hint names, and when its sandbox
+  blocks a command the trader approved (`is_likely_sandbox_denied`), it runs
+  the command again with no sandbox and no second request
+  (`core/src/tools/orchestrator.rs`); OpenAlgo cannot see that retry and the
+  hint says so. An approval request whose `reason` is Codex's "command
+  failed; retry without sandbox?" or that carries `additionalPermissions`
+  asks to leave or widen the sandbox, and is declined without a card, a
+  saved command's included (`codex_turn.leaves_sandbox`), and its step ends
+  with `codex_turn.LEFT_SANDBOX`.
   Its `config/read` for the work folder, then for the chat's folder that
   `thread/start` runs in, asks for the layers, and a turn does not start while
   a project layer is loaded (a `.codex` folder in a project the trader trusted
@@ -4445,6 +4648,28 @@ A bot can run commands on the computer OpenAlgo runs on
   the file. A Claude Code or Codex command an API model's could not run
   (over 8,000 characters, a NUL, or a character that reorders how text is
   shown) is refused without a card.
+- **The floor.** `floor.refusal` runs before any card and before a saved
+  command is looked up: in the API model's tool at every level, and in
+  `EngineCommands.unfit` for each Claude Code permission request and Codex
+  approval request (whose step then ends with the sentence, since Codex's
+  reply carries only the decision). It refuses a command when a word names
+  a `.env` or `.env.*` file, a name in `floor.SIGN_IN_FOLDERS`, the vault
+  folder's name, an `openalgo-engines-<uid>` or `openalgo/engines` folder,
+  OpenCode's `share/opencode`, or a database file's name (and its SQLite
+  side files), the word itself, the word once the quotes, `^` and backticks
+  inside it are gone (and the backslashes too), without a drive or an NTFS
+  stream suffix, or the target of a link or short name it names; when it is
+  a hard link to a secret file or to a file directly in a secret folder
+  (`floor.Protected.files`, by `st_dev` and `st_ino`); or when it
+  leads, from the command's folder, with `$NAME`,
+  `${NAME}`, `%NAME%`, `$env:NAME` and `~` filled in and links followed, into
+  the project's `db` folder, its `.env*` files, a configured database file,
+  the vault folder,
+  the engines roots, a sign-in folder in the home, a folder `CODEX_HOME`,
+  `CLAUDE_CONFIG_DIR` or `GROK_HOME` names, or OpenCode's data folder. Names
+  are compared ignoring case everywhere, places on Windows and macOS. It reads
+  words, not what a command does: a path built while the command runs, and
+  every command the engine runs without asking OpenAlgo, pass it.
 - **The card.** A command waiting for the trader is an engine request of kind
   `command`, whatever model asked: one card naming the command whole, its
   folder, the bot and the model kind (numbered lines, a line and character
@@ -4452,7 +4677,7 @@ A bot can run commands on the computer OpenAlgo runs on
   code), answered once through
   `POST /api/chat/<run_id>/requests/<request_id>` (`remember` saves it). It is
   an Inbox item like any engine request, opened when the card opens and
-  settled however it ends, so the chat, the /trading panel, the Inbox,
+  settled however it ends, so the chat, the /charts panel, the Inbox,
   Telegram and WhatsApp show and answer the same card. A turn started without
   the trader waits on it until it expires; Stop denies it.
 - **What a command shows.** Its live output, its result, its step, its
@@ -4584,6 +4809,88 @@ A bot can run commands on the computer OpenAlgo runs on
 - **The record.** Every command run or refused is an `ag_command_run` row,
   shown in the bot's details.
 
+## Approval levels
+
+One approval level per bot decides when any of its tools asks the trader:
+OpenAlgo's own tools, connector tools and commands
+(`services/agent/approval_levels.py`). A chat can choose its own level in
+its composer, and the /charts Assistant panel shows the built-in bot's.
+The command levels above are the same setting: choosing a level writes
+`approval_level` and `command_level` together.
+
+| Tool class | Ask for approval | Approve for me | Full access |
+| --- | --- | --- | --- |
+| Read | runs | runs | runs |
+| The bot's own memory, skills, profile and routines | runs | runs | runs |
+| Save (strategy, OpenScript, flow) | card | card | runs, approved by the level |
+| A routine's code, deleting a routine | card | card | card |
+| Connector tool | the trader's own setting: Allow runs, Ask first asks, Blocked is never offered; a tool the module review marks as changing something asks | same | same |
+| Command | card; a saved command runs | the engine's own reviewer (Claude Code, Codex), else a card | runs |
+| Order, money, a trading routine's resume | order rules | order rules | order rules |
+
+Per model kind: an API model applies the table in its own tool hooks (a save
+at Full access is let through for that run, and the level is read again when
+the save runs). Claude Code and Codex take the level as their permission mode
+for commands and send every OpenAlgo tool through the bridge, which applies
+the table. OpenCode, Antigravity and Grok Build run no commands and send every
+OpenAlgo tool through the bridge too; a new engine plugs in with one entry in
+`MODEL_KINDS`.
+
+- **Orders are never loosened.** Placing, modifying, cancelling or closing an
+  order, resuming a routine that places orders, and a connector tool named
+  for an order or a transfer keep `may_trade`, the order guard, the holds and
+  the card at every level. `approvals.allow_by_level` refuses anything but a
+  strategy, OpenScript or flow save, whatever its caller read.
+- **A routine's code and its delete always ask.** Routine code runs as
+  OpenAlgo's own user, outside any sandbox, so only code the trader approved
+  on its card runs, and a delete removes any of the trader's routines for
+  good. No level answers either (`ToolClass.ROUTINE`), and a routine's code is
+  approved in OpenAlgo only, never in a chat app.
+- **Read when decided.** Each decision reads the chat's level then
+  (`approval_levels.current`), so a change while the bot works applies to its
+  next call. A level that cannot be read is Ask for approval. One exception:
+  agno decides whether an API model's call pauses from the run's tools before
+  any hook runs, so on an API model a level raised to Full access lets saves
+  run from the next message; a save in the current run still shows its card,
+  labelled with the new level. A level lowered mid-run refuses the next save.
+- **Only the trader sets it**, on the signed-in bot settings and chat level
+  routes. No tool takes a level, `approval_level` is not a bot field, and
+  text from another bot, a webhook or a web page that claims an approval or
+  a level change is information (the prompt's first rule says so).
+- **Bots from before.** A bot or chat whose `approval_level` is null was
+  saved before approval levels: everything but its commands asks, and its
+  commands keep their level. Its Approval level page says so until a level is
+  chosen. The app's start adds the three columns empty
+  (`agent_start_db.add_approval_levels`), and so does
+  `upgrade/migrate_agent_approval_levels.py`, whichever runs first.
+- **A start on a locked store.** Every step of the start
+  (`agent_start_db.STEPS`), the tables, the columns, the usage ledger's source
+  and the saved keys to hide among them, is tried again in the background after
+  `RETRY_SECONDS` until it is done, then at the next start. The log says so once
+  at the start and once at the end. A turn that comes before the saved keys to
+  hide were read reads them itself, and does not start when it cannot
+  (`agent_db.saved_keys_hidden`, 503). Keys a silent key store left closed stop
+  no turn: each turn tries them again until the store answers.
+- **Back from an older release.** Every write here gives both columns one
+  level, or leaves `approval_level` null. A release from before approval levels
+  writes `command_level` alone, so where the two differ the trader last chose
+  there: that level holds for commands, and everything else asks until they
+  choose here again (`approval_levels.resolve`). A chat that release set to
+  follow its bot does so for commands, and asks for the rest. A chat with only a
+  `command_level` asks for the rest too, whatever its bot's level: that release
+  stores just this when one chat of a bot at Full access is lowered.
+- **Saves at the same moment.** A change of a bot's command settings writes only
+  the fields it names (`agent_commands_db.save_commands`), so it never brings
+  back a level lowered meanwhile. In a container the write itself refuses to
+  bring a bot to Full access unconfirmed.
+- **Unattended runs.** A routine's run follows its bot's level. Where its
+  level asks, the card goes to the Inbox and expires as before; it never
+  hangs.
+- **Where the level shows.** The bot panel's Approval level page and row,
+  the chat composer, every approval card (engine and API) and the Telegram
+  and WhatsApp approval texts. A save the level ran is marked `answered_by:
+  "level"` and is never offered in a chat app.
+
 ## Inbox
 
 What waits on the trader, and nothing else (`services/agent/inbox.py`; the
@@ -4612,7 +4919,7 @@ chat apps and the phone pings read; nothing keeps a second copy.
   the same gate, so whichever answers first settles the item and the others
   are refused with the outcome. A turn the Inbox starts runs on its
   conversation's own surface and goes on with nobody following it
-  (`live_turns.go_on_unfollowed`), so one from the Trading page's panel is
+  (`live_turns.go_on_unfollowed`), so one from the Charts page's panel is
   not stopped when the Inbox closes its response.
 - **Settled elsewhere**: the trader writing in a chat settles its open
   questions; a decision in the chat, a chat app or the routine's own allowance
@@ -4643,9 +4950,9 @@ chat apps and the phone pings read; nothing keeps a second copy.
   fixes it; once answered the next item opens, or the list when none is left.
   A stored confirm card in a chat offers its buttons only while its approval is
   among the chat's `open_requests`.
-- **The Trading page's panel** (surface `chart`) opens items the same way, and
+- **The Charts page's panel** (surface `chart`) opens items the same way, and
   each listed item carries its conversation's `surface`: a `chart` item links
-  to `/trading?agent_chat=<id>`, which opens the panel on that conversation.
+  to `/charts?agent_chat=<id>`, which opens the panel on that conversation.
   The panel and the Agent chat read the conversation on screen again when one
   of its items settles somewhere else while its card still waits there
   (`storedThread.useAnsweredElsewhere`), so an answer in either place clears
@@ -4963,7 +5270,10 @@ A run's result is a report into a chat the trader reads, never an Inbox item
   the next message there answers it in the report's chat
   (`channel_approvals.hold_question`), unless the trader switched that chat
   app's link off: then the report goes without that offer, the question is
-  pinged as one the channel missed, and no message there answers it.
+  pinged as one the channel missed, and no message there answers it. The
+  question is held for the account the report went to and the chat it was asked
+  in: unpairing or Disconnect forgets it, and a message from another account
+  paired since, or from the Discord channel the trader picked, never answers it.
 
 ### Routines started from outside
 

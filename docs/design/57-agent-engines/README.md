@@ -50,9 +50,10 @@ what breaks the compliance rules.
    - **approvals as cards**: order and connector approvals reach the trader
      while the turn is still running;
    - **stop** ends the turn and leaves no process behind.
-2. **Enabled only once confined.** Supported is not enabled. Each engine can be
-   enabled for turns only after its own confinement check passes for the exact
-   program installed (see **Confinement**). An engine that cannot be confined
+2. **Enabled only once confined, and then by itself.** Supported is not enabled.
+   Each engine answers turns only after its own confinement check passes for the
+   exact program installed (see **Confinement**), and passing is all it takes:
+   there is no switch to turn on. An engine that cannot be confined
    stays listed with the status "cannot be confined yet" and is never dropped.
 3. **One shared ACP core, one small module per engine.** The 18 ACP engines
    share one client that implements engines.md 2. Each engine adds an
@@ -87,7 +88,9 @@ what breaks the compliance rules.
   included. engines.md 4 lists every credential store not to read and the
   question to ask the CLI instead.
 - **No automatic CLI installation.** OpenAlgo shows the vendor's command as
-  copyable text. Antigravity, which some apps download and update themselves, is installed by the
+  copyable text and never runs it. The one program it installs is a copy of its
+  own from a release it pins (`EngineSpec.release`), only on the trader's press.
+  Antigravity, which some apps download and update themselves, is installed by the
   user with Google's own installer, and OpenAlgo finds `agy` on the search path
   or in `%LOCALAPPDATA%\agy\bin`.
 - **No CLI shell or file tools.** An engine gets OpenAlgo's tools and, while
@@ -306,8 +309,8 @@ As agreed for this work (decision 1 under **Risks and open questions**).
 
 ### Trading-server safety
 
-22. **Every engine starts disabled.** It can be enabled for turns only after
-    its own confinement check passes for the exact program installed. A
+22. **Every engine starts disabled.** Only its own confinement check passing
+    for the exact program installed enables it for turns. A
     changed program needs the check again.
 23. **An engine has no reachable built-in shell or file tool, and the only
     tools it can reach are the bridge's and the web tools its spec declares,
@@ -461,7 +464,7 @@ services/agent/engines/
   procs.py             child_env for every child, scratch root, spawn, tree kill, bounded reap
   discovery.py         search path, candidates, Windows shims, probes, snapshot cache
   status.py            sign-in status: status commands and the ACP probe (engines.md 4)
-  models.py            each engine's models: the CLI's own list (Codex model/list) or the spec's
+  models.py            each engine's models: the CLI's own list (Codex model/list, an ACP session's model select) or the spec's
   run.py               EngineRun: one turn's threads and queue; registry by run_id and conversation
   confinement.py       the Test, canaries, the tripwire, the program fingerprint
   jsonrpc.py           NDJSON JSON-RPC 2.0 framing for codex_stream.py, acp/core.py and models.py
@@ -599,7 +602,13 @@ sign-outs, and turns.
     sandbox gives its `CodexSandboxUsers` group read access to `AppData`. The
     list is checked at every use of the root and set again when it is not
     that (Windows then replaces what every file and folder in it took from
-    it), and an existing root gets it at app start. The account is the one
+    it), and an existing root gets it at app start, on a thread of its own
+    (`procs.protect_existing_root_in_background`): Windows passes the list
+    down to every file the root holds, which on a root an earlier release
+    filled takes long. Until it ends the other engines use the root as it
+    is, as on the last release, and Antigravity stays off with a sentence
+    saying OpenAlgo is still making the folder this account's alone
+    (`procs.root_being_protected`). The account is the one
     the app's process runs as (its token's user), so a service or another
     account keeps reading and writing its own homes, canaries and run
     folders. A root that cannot be made so is used as before, with one
@@ -692,7 +701,10 @@ resolve the program, steps 5 and 6 probe it, and step 7 caches the result.
    - `EngineSnapshot`: `kind, installed, path, candidates, version, signed_in
      (true | false | null), account, sign_in_method (subscription | api_key |
      null), confinement (untested | confined | cannot_confine), retesting,
-     last_retest, reason, install_command, sign_in_command, sign_out_command,
+     testing, test_waiting, last_test, test_refusal, tests_after_sign_in,
+     test_paid_with (free | account | api_key | either),
+     set_up_step (install | sign_in | test | null), signing_in, checking,
+     reason, install_command, sign_in_command, sign_out_command,
      sign_in_per_provider, docs_url, checked_at`. "Installed" and "signed in" stay separate fields.
    - Held in memory for 60 s and published as a whole generation under a real
      lock.
@@ -1075,8 +1087,24 @@ of the system's) are under that folder too (`EngineSpec.private_paths`).
 model only the bridge's tools: bash, read, edit, webfetch, task and the tools
 of the operator's own MCP servers are absent, and a call of one is answered
 "Model tried to call unavailable tool 'invalid'. Available tools: ...".
-OpenCode announces each call as `in_progress` before it looks the tool up, so
-its own calls are judged when they end. Checked against the real program
+opencode 2.5.1's session runner answers it 'No tool named "read" is
+currently available. Please use a tool from the available tool list.'
+(`opencode.UNOFFERED_2`). Its built-in tool input repair runs a call of
+`bash` or `Bash` as one of `shell`, so a bash call's refusal names `shell`
+(`opencode.REPAIRED_2`). That counts as a refusal (`AcpLaunch.denied`,
+`opencode.unoffered_refused_2`) only as the whole text of a failed call
+whose tool it names, or the tool the repair runs that call as, compared at
+the 64 characters a call's name is shown in; anything else is a breach. A
+call of a tool this turn's bridge offers is shown as
+`mcp__<bridge>__<tool>`, never by OpenCode's name for it, so a refusal that
+names that tool stays a breach; a name under another chat's bridge prefix
+is a tool OpenCode does not have here, and its refusal counts.
+Known open risk: a tool OpenCode did run, its shell or a tool of an
+operator's MCP server, could fail with those words as its whole output; CI's
+real-program check configures such a server and requires that OpenCode
+offers the model only the bridge's tools.
+OpenCode announces each call as `in_progress` before it looks the tool up,
+so its own calls are judged when they end. Checked against the real program
 offline, in a home holding a hostile `~/.config/opencode` and `~/.opencode`
 (`"*"` then allow rules, an agent allowing bash and webfetch, a user MCP
 server, an AGENTS.md): a scripted local model asked in turn for bash, read,
@@ -1109,6 +1137,117 @@ Known open risk: a `wellknown` sign-in made within those 30 seconds reaches
 the turns that start in them. The safety test reports any tool a source
 OpenAlgo does not know adds.
 
+**OpenCode 2** (`SPEC_2`, opencode 2.5.1 and later). One engine for every
+plan and provider: OpenCode Zen, OpenCode Go, OpenRouter, a provider key or a
+local model are models of the session, listed from the model option of a
+session OpenAlgo opens and deletes again. Every child runs on the trader's
+own data folder and database (`XDG_DATA_HOME`, else `~/.local/share`, and
+its `opencode/opencode.db`), where opencode 2.5.1 keeps its sign-ins, so the
+models are those the trader's own `opencode auth login` signed in to; Agent
+settings shows that command and `opencode auth logout` as they are. The home
+and the configuration (`OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`), cache and
+state folders are OpenAlgo's own in `home-opencode`, so the trader's own
+configuration files, plugins and agents never load. A turn's
+`OPENCODE_CONFIG_CONTENT` denies every action and allows `<bridge>_*` for the
+build agent, sets `"automations": false`, turns the title agent off, and has
+policies that start no MCP server but the bridge (`mcp.use`) and use no skill
+(`skill.use`); checked on the real 2.5.1 in a scratch home with no prompt: the
+bridge started and listed its tools, another server passed the same way never
+started. Known open risk: an OpenCode Console sign-in loads that workspace's
+configuration first. Its instructions reach every turn's prompt; its remote
+MCP servers start only where the workspace's own policy allows them by name
+(the earliest document's matching policy wins), and their tools are never
+offered.
+
+Every OpenAlgo conversation folder is a project in the trader's own OpenCode,
+and its kept session is in the trader's history, where the trader can resume
+it with their own OpenCode's tools. Each install under the account records
+the sessions it makes (`made-sessions-<install>`) and keeps its marks and its
+sweep lock under its own name; a sweep deletes only what its own record
+holds, so two installs sharing the trader's data never delete each other's
+chats. `opencode acp` runs a
+server of its own and never attaches to a background service, so that
+configuration applies with the trader's service running on the same
+database. The sign-in listing is `auth list --standalone --format json`, in
+the background only: without `--standalone` opencode 2.5.1 starts the
+trader's background service.
+
+Where the machine has no OpenCode, OpenAlgo can install one for its own use
+(`EngineSpec.release`, `standalone.py`): opencode 2.5.1, the release its
+confinement was checked on, from GitHub's release download for the platform,
+checked against the archive's pinned sha256 and size, with only the program
+taken out of it and checked against its own pinned sha256. Its folder,
+`<scratch root>/programs/opencode/2.5.1/bin` on Windows and
+`~/.local/state/openalgo/engines/programs/...` elsewhere, is added to the
+search path after every other folder, so a copy the trader installs always
+comes first. Its program is hashed against the pins whenever the search path
+is built, the hash kept per size, change time and file id, and the folder is
+left out when it matches none.
+
+Keys (`EngineSpec.keys`, `keys.py`): the trader may save, on the OpenCode
+card, `OPENCODE_API_KEY` (OpenCode Zen and Go) and the key of each provider
+opencode reads one from (Anthropic, OpenAI, Google Gemini, Google, DeepSeek,
+Groq, Kimi, Moonshot AI, MiniMax, Cline). Each is a vault secret
+`engine:opencode:<variable>`, sealed and failing closed like the other agent
+keys, and is added to a child's environment for every purpose but `version`,
+`path_probe` and `kill` (`discovery.engine_env`), so status, sign-in and
+sign-out children get it too; it is never in the variables of the terminal
+sign-in command OpenAlgo shows (`procs.set_for_child`) nor in a file. One that no longer opens refuses the
+engine's turns with a sentence that says to save it again. These keys are the
+engine's own: an API model's provider key is not handed to OpenCode.
+
+Model catalog (`ModelList.refresh`, `catalogs.py`): opencode answers its
+model list from its models.dev cache with `OPENCODE_DISABLE_MODELS_FETCH=1`,
+which every listing sets. Every 3 hours on the wall clock, asked by the agent
+clock every 10 minutes and recorded in the `engine_catalogs_read` setting
+(a record later than now counts as due), discovery refetches it for an
+installed engine switched on: opencode 1.19 runs `models --refresh` first; opencode
+2.5.1, which refuses that flag, lists without the switch, stays open 10
+seconds while its own refetch runs and lists again in a second session; the
+probe thread runs any urgent check, such as a path being saved, during those
+10 seconds (`ProbeWorker.wait_serving_urgent`).
+Neither spends a prompt, and `acp` never starts the trader's service. A kept
+list is kept only for the sign-ins and saved keys it was listed under, so a
+sign-in or sign-out in the trader's terminal shows its models at the next
+check, and saving or removing a key checks the engines again without asking
+any other engine for its models.
+
+Models typed by hand (`ModelList.typed`): the menu's search offers a
+`provider/model` id opencode does not list, under a provider it lists a
+model of, as `opencode/typed::<provider>/<model>` ("(typed by hand)"). A turn
+on it declares that one model under its provider in the turn's
+`OPENCODE_CONFIG_CONTENT` (`provider.<provider>.models.<model>: {}`; on
+1.19, beside the trader's own settings for that provider, which it carries
+and which win for a model both name), which
+opencode 1.19 and 2.5.1 add to that provider's catalog (checked on 2.5.1 with
+no sign-in and no prompt: the session's model option gained the declared
+ids), and sets the session's model to the plain id
+(`AcpLaunch.option_value`). Under a provider it no longer lists, nothing is
+declared and the turn is refused as a model it does not offer.
+
+macOS: the copy OpenAlgo installs is used only while `codesign --verify
+--strict` finds Anomaly's Developer ID, team 5NZ4Q7NXJ4 (`Release.mac_team_id`),
+on it: before it is switched in, and at its first use after each start for
+the same unchanged file (device, file id, size, mtime and change time). A
+`codesign` that could not run refuses the copy that time and is asked again
+at the next use, so it never stands as an answer.
+
+Known open risk: every server opencode 2.5.1 starts, an `acp` child's
+included, runs the automation scheduler on the database it opens whenever no
+other live server holds the `automation:leader` lease. The trader's own
+service holds it while it runs; then no child of OpenAlgo's touches an
+automation. Without it, a child that takes the lease postpones each
+automation due at that moment by 60 minutes (`"automations": false`; opencode
+2.3.2, whose switch is `experimental.automations`, does the same). A child
+lives for a turn, a listing or a Test.
+
+Known open risk: when a background service starts on a database, opencode
+2.5.1 takes up every busy session, and any with work waiting, with that
+service's own tools. A turn's session is busy only while its prompt runs, and
+is settled whenever the turn ends otherwise (`AcpLaunch.settles_sessions`,
+`acp/sessions.py`); a service the trader starts during that prompt can still
+continue it.
+
 - Tool names are `<server>_<tool>` (`Confinement.tool_prefix`), which the
   bridge, the prompt and the safety test use.
 - Sign-in: `opencode auth list`, which never prints a secret. No credential
@@ -1120,7 +1259,26 @@ OpenAlgo does not know adds.
   replacing an expired key needs them most once one is signed in. OpenAlgo
   never runs either. Errors: the free models' usage limit, an exhausted balance, a
   provider's limit, a lapsed subscription, a refused key (`-32000`) and an
-  unreachable provider each have their own sentence.
+  unreachable provider each have their own sentence. opencode 2.5.1
+  compacts a session before a step once its estimate of the prompt (four
+  characters a token, or the last reply's measured tokens and what came
+  after) passes the model's window less the larger of 15 percent and 16000
+  tokens; when it cannot (its summary is empty, off its template, cut at
+  the output limit or blocked, or its call failed) it answers the prompt
+  with "Internal error: Compaction ...". On a resumed session the trader
+  reads `opencode.COMPACTION_FAILED`, which points to Start fresh (a new
+  session for the chat) or a new chat. On a session the turn opened
+  (`AcpLaunch.fresh_session_error`) the estimate is OpenCode's own
+  instructions and tools with the message, so a new session would meet it
+  again, and the trader reads `opencode.WINDOW_TOO_SMALL`, which names an
+  OpenCode model with a larger window or a new chat on another model, since
+  the chat stays on OpenCode. Once a call of a tool the turn's bridge
+  offers has reached the bridge and ended on that session
+  (`AcpLaunch.fresh_session_error_after_tools`), the
+  estimate counts the reply's own tool results too, and the trader reads
+  `opencode.RESULTS_FILLED_WINDOW`, which also says to ask for less in one
+  message. Words that name a cause with a sentence of its own, such as a
+  busy service, get that sentence.
 - Models: `opencode models`, one `provider/model` per line, at most 500.
 - Approvals: opencode 1.19.0 calls MCP tools with a 60 s timeout that progress
   resets, with no total limit. The bridge child sends
@@ -1135,21 +1293,50 @@ OpenAlgo does not know adds.
 - Memory: opencode 1.19.0 on Windows grew past 2 GB, and once to 6.5 GB, while
   it retried a free model's usage limit without answering the prompt, so its
   turns are capped at 4 GB.
-- Platforms: Windows, macOS and Linux through npm (`opencode-ai`). In the
+- Platforms: Windows, macOS and Linux through npm (`@opencode/cli`, opencode 2;
+  `opencode-ai` is opencode 1). In the
   Docker image, OpenCode's own installer (`curl -fsSL
   https://opencode.ai/install | bash`, `Install.native`), which puts the
-  program in `~/.opencode/bin` on the `openalgo_home` volume; its sign-in
-  (`opencode auth login`, shown as `docker exec -it openalgo-web
-  /home/appuser/.opencode/bin/opencode auth login`) stays in its data folder
-  there too. Its private folder, whose database holds the sessions later
-  turns resume, is kept (`EngineSpec.private_home_kept`): on POSIX it is
+  program in `~/.opencode/bin` on the `openalgo_home` volume, and which
+  `install-docker.sh` offers with the other engines; its sign-in stays on the
+  volume too. That installer installs OpenCode 1 only, OpenCode's default,
+  and `install_command` follows it. A trader chooses OpenCode 2 with
+  `opencode upgrade --major`, or with OpenCode's installer for it (`curl
+  -fsSL https://opencode.ai/v2/install | bash -s -- --version <2.x>`), which
+  puts it at the same path; the next check finds 2.x and OpenAlgo runs it on
+  the container's own OpenCode data and sign-ins.
+- Docker sign-in: `opencode auth login` on 1.x and 2.x alike (`docker exec
+  -it openalgo-web /home/appuser/.opencode/bin/opencode auth login`), on the
+  container's own OpenCode data. `install-docker.sh` prints it from the
+  container (`scripts/engine_sign_in_command.py`, `discovery.installed_sign_in`): it
+  finds the program, runs only `--version`, and prints `sign_in_command` for
+  that release, the command Agent settings shows.
+- Kept folder: its private folder, whose database holds the sessions later
+  turns resume on 1.x, is kept (`EngineSpec.private_home_kept`): on POSIX it is
   `<HOME>/.local/state/openalgo/engines/home-opencode`, which in Docker is on
   the volume, so a chat goes on after a reboot or a recreated container; on
-  Windows it stays under the scratch root in `%LOCALAPPDATA%`. CI's
-  docker-build job installs opencode 1.19.0 in the image with that installer
-  and runs
+  Windows it stays under the scratch root in `%LOCALAPPDATA%`. On 2.x the
+  sessions are in OpenCode's own database in its data folder
+  (`<HOME>/.local/share/opencode`), on the volume too.
+- CI's docker-build job installs both majors in the image, pinned, each with
+  OpenCode's installer for it. On opencode 1.19.0 it runs
   `test_the_real_opencode_offers_only_the_bridges_tools_and_resumes_with_them`
-  there, failing the job when it does not pass.
+  and requires `scripts/engine_sign_in_command.py` to print the 1.x
+  sign-in. On opencode 2.5.1, after OpenAlgo checks the real program, it runs
+  the same turns on 2.x, whose configuration folder of OpenAlgo's own names
+  the scripted model
+  (`test_the_real_opencode_2_offers_only_the_bridges_tools_and_resumes_with_them`),
+  and requires the script to print the plain `auth login` the Engines row
+  shows (`test_the_docker_installer_prints_the_real_opencode_2s_sign_in`).
+  With a scripted model that never writes the summary
+  (`test_the_real_opencode_2_that_cannot_compact_names_the_way_on_for_its_session`):
+  on a 32000 token window, which 2.5.1's own prompt and tools fill past its
+  compaction point, a new session's turn reads `opencode.WINDOW_TOO_SMALL`;
+  on the 200000 token window, a long message on a resumed session reads
+  `opencode.COMPACTION_FAILED`, and the next message on a new session, as
+  after Start fresh, is answered. The other real turns use the 200000 token
+  window. Each step fails the job
+  when a check does not pass or does not run.
 - Sessions it no longer has: opencode 1.19.0 answers a resume or load of one
   with `-32603` "OpenCode service failure" from its `session` service, which
   `AcpLaunch.session_gone` reads as gone, so the turn starts a new session.
@@ -1255,10 +1442,22 @@ bridge's bearer token included, so it goes to the null device.
   find runs the default agent without a word. So every turn checks the
   commands agy offers (`AcpLaunch.agent_commands`): agy 1.5.30 sends them
   right after `session/new` answers, and after `session/resume` alike (seen
-  with no prompt), `plan` and `learn` for OpenAlgo's agent. A session that
-  offers any other command, or reports a tool call before it has offered
-  its commands, is refused with "Antigravity did not start with OpenAlgo's
-  own agent", before any tool of its own is answered.
+  with no prompt), `plan` and `learn` for OpenAlgo's agent. agy 1.5.31's
+  ACP server adds `usage` to every session's list, whatever its agent
+  (`AcpLaunch.engine_commands`), and sends the list again after each
+  `session/set_config_option`; it answers a prompt of `/usage` alone itself
+  with the session's token count and the account's quota, with neither the
+  model nor a tool, and OpenAlgo never sends a prompt that starts with `/`.
+  A session must offer `plan` and `learn`, may offer `usage`, and may offer
+  nothing else; any of the default agent's other nine commands marks that
+  agent (`AcpLaunch.default_agent_commands`). Only a conversation agy serves
+  from the cloud lists a remote agent's commands, and OpenAlgo never opens
+  one. A session that offers any other list, or reports a tool call before
+  it has offered its commands, is refused with "OpenAlgo could not confirm
+  that Antigravity runs OpenAlgo's own agent", before any tool of its own is
+  answered. That stop is OpenAlgo's own, so the safety test names it and
+  never says the default model did not answer: only an error the engine
+  answered with (its provider, its usage limit or its sign-in) does.
 - The Test's words are Antigravity's own (`Confinement.test_wording`); every
   other engine keeps the shared ones. With OpenAlgo's agent, Gemini's
   response filter (four attempts each; agy's record names it
@@ -1349,7 +1548,30 @@ bridge's bearer token included, so it goes to the null device.
   only by URL), named in `_meta.antigravity.eagerMcpServers` (else its tools
   load lazily through `call_mcp_tool`), with OpenAlgo's instructions in
   `_meta.antigravity.systemPrompt.append`. The mode must echo `default`, else
-  the turn is refused before the prompt. Whether agy applies a resume's
+  the turn is refused before the prompt.
+- Models: agy 1.5.31 offers its models in the session's `model` select, by
+  name, and the current model's thinking levels in a `thought_level` select
+  (`none`, `low`, `medium`, `high`, `xhigh`, `max`, as the model's family has
+  them). Its `session/set_config_option` takes `model`, `thought_level` (or
+  `thinking_level`) and `mode`, answers with the session's options, then
+  sends its command list again; a switch changes only that conversation's
+  model, in memory (`SetConversationModel`), so the listing's survey of each
+  model's levels changes no default. It has a `session/close` handler but
+  does not offer it (its session capabilities are `resume`, `fork` and
+  `list`), and keeps every session as a conversation in
+  `.gemini/antigravity-cli/conversations`, which is why the listing removes
+  its own. A turn on a chosen model switches to it, then holds mode
+  `default`, then sets the trader's reasoning (`low`, `medium` or `high`) as
+  `thought_level`, or the level the model offers nearest it (the lower of
+  two as near, never `none`), and the chat says which level it used. What
+  the turn wants is fixed once the model is held: every later echo must
+  still hold the chosen model and each option already set, or the turn
+  stops before the prompt with a sentence naming what changed; each command
+  list agy sends again must pass the agent check. A row for a model with
+  levels takes a reasoning setting and the model menu offers Thinking for
+  it (`chat.takes_effort` answers both, for Its default model by the
+  default agy listed); Its default model stays the first choice and the row
+  `antigravity/default` runs agy's own default as before. Whether agy applies a resume's
   `_meta` is not checked, so a resumed session whose instructions changed, or
   are not known to OpenAlgo, gets them in the prompt as well.
 - Commands: agy offers its own commands in every session (`/swarm`,
@@ -1430,15 +1652,25 @@ bridge's bearer token included, so it goes to the null device.
   with that redirect and a response type of `code`, as a button that opens it
   in the trader's own browser; it writes one line to agy only when it is a
   plain code or that page's address with a `code` and the link's own `state`.
-  Nothing agy prints after the link is read, and the pasted line is never
-  logged, stored or sent back. One sign-in at a time; the link must appear
+  Of what agy prints after the link, only the last 27 bytes after the line
+  are kept, to find `Invalid authorization code.`, which agy 1.5.30 and
+  1.5.31 print when Google refuses the code before they ask for another: the
+  sign-in then fails at once with "The Google sign-in failed. Start sign-in
+  again." (`PastedCode.rejected`). The pasted line is never logged, stored or
+  sent back, and it and the link are dropped from memory when the sign-in
+  ends, whatever ends it. One sign-in at a time; the link must appear
   within 90 s, an unused one expires after 10 minutes, and agy gets 60 s to
   finish after the code; Cancel and every ending kill the tree. Signed in
   is `agy login --status` in that home. The terminal command (`agy login`
   with OpenAlgo's home and agy's switches; `docker exec -it <container> env
-  HOME=<home> AGY_CLI_DISABLE_AUTO_UPDATE=true
-  AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` in Docker) stays as the
-  fallback. agy 1.5.30 keeps
+  AGY_CLI_DISABLE_AUTO_UPDATE=true AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+  HOME=<home> USERPROFILE=<home> XDG_CONFIG_HOME=<config>
+  XDG_DATA_HOME=<data> agy login` in Docker, every variable a turn's agy is
+  set) stays as the fallback, except while agy's refusal holds
+  (`StatusCheck.refuse`: a machine policy, a repository over the home, a
+  sign-in file others can open, an engines folder Windows would not make
+  this account's alone): the row then has no sign-in command and its reason
+  is the refusal. agy 1.5.30 keeps
   its sign-in in the OS keyring under one entry per machine whatever its home
   (Windows Credential Manager's `gemini:antigravity`), so every agy child and
   every command OpenAlgo shows sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`: the
@@ -1459,9 +1691,33 @@ bridge's bearer token included, so it goes to the null device.
   that needs the trader's approval.
 - Memory: capped at 4 GB.
 - Platforms: Windows, macOS and Linux (x64 and arm64, glibc and musl), through
-  Google's installer, and in the Docker image: CI installs the real agy in the
-  image as appuser and checks that it starts in its kept home and answers an
-  ACP `initialize` (no session, no prompt, no sign-in).
+  Google's installer. In the Docker image, Google's installer (`docker exec -it
+  openalgo-web bash -c 'curl -fsSL https://antigravity.google/cli/install.sh |
+  bash'`, which `install-docker.sh` offers with the other engines) puts the
+  program in `~/.local/bin` on the `openalgo_home` volume. The sign-in is
+  Agent settings' Sign in with Google, or the terminal command above, which
+  Agent settings, `install-docker.sh` and `install/Docker-install-readme.md`
+  show alike (`discovery.sign_in_command`). It stays as a file in OpenAlgo's
+  kept home for agy (`EngineSpec.private_home_kept`), which in Docker is on
+  the volume too, so a recreated container keeps it.
+- CI's docker-build job, signed out and with no prompt, on agy 1.5.31 pinned
+  (`AGY_VERSION`): Google's installer runs as appuser on a home volume, and
+  when it installs another release, the pinned release's binary, checked
+  against Google's SHA-512, is put at the same path (the installer has no
+  version switch). Then the real agy must: be found in `~/.local/bin` and read
+  signed out through file-token storage in the kept home, both folders 0700,
+  with no sign-in file and nothing written in appuser's own `~/.gemini`
+  (`test_the_real_agy_is_found_where_its_installer_puts_it_and_reads_signed_out`);
+  answer `initialize` started as a turn starts it; run a turn on OpenAlgo's
+  settings, MCP configuration and agent and refuse its session with `-32000`,
+  which the turn shows as signed out
+  (`test_a_turn_on_the_real_agy_runs_on_openalgos_settings_and_ends_signed_out`);
+  be found with that home as it was by a second container on the same volume;
+  and stay off at its status check and at a turn's start when root leaves
+  `/etc/antigravity/admin_settings.json` or a sign-in file of root's in the
+  kept home (`test_what_root_left_in_the_container_keeps_the_real_agy_off`).
+  Without a sign-in agy goes no further than `session/new`, so no model, tool
+  or plugin of agy's runs in CI; a signed-in turn is the trader's own check.
 
 ### Confinement
 
@@ -1616,7 +1872,7 @@ engines is new work, proven per engine by its batch spike.
      Code does, often at night), so OpenAlgo also runs the Test again by
      itself (below).
    - **Testing again after an update** (`engines/retest.py`, setting
-     `engine_retest`, "Re-test engines automatically after they update", on
+     `engine_retest`, "Test engines automatically", on
      by default). Security invariant: a program answers chats only once the
      program resolved now has passed the Test. The automatic Test does not
      relax that; it only starts the Test sooner.
@@ -1629,7 +1885,8 @@ engines is new work, proven per engine by its batch spike.
        admin account has an OpenAlgo API key for the Test's read tools. A Test
        refused twice in a row for the same program (a 4xx from
        `run_engine_test`, such as both slots busy) is not started for it again
-       for an hour.
+       for an hour; the row then says why and that OpenAlgo tries again, and
+       the clock does start it once the hour is over.
      - **Noticed** on every agent clock tick (15 s), which compares a `stat`
        of the program with the saved fingerprint and so also reads what each
        discovery refresh found, with no loop of its own; at start, where the
@@ -1684,13 +1941,164 @@ engines is new work, proven per engine by its batch spike.
        `agent_engines` when it starts and ends), the card reads "Testing after
        an update" without a Test button, and the setup gate keeps an
        engine-only install configured, since every turn on it is still
-       refused. `last_retest` is `{result, message, at}` of the last one in
-       this process, shown only while the program it tested is still the one
-       installed, and dropped when a Test the trader ran ends.
+       refused.
      - **Telegram and WhatsApp** report its Inbox line under the title
        "Engine Safety Test", from "Engine safety test" rather than a bot.
      - **Off:** with the setting off, nothing above runs and a change is
        refused as before, until the trader presses Test.
+   - **The first Test, after a sign-in** (`engines/retest.py`, the same
+     setting, runner, slot and queue). Setting an engine up is install, sign
+     in, ready. The invariant above holds unchanged, and so does what the Test
+     checks: this only starts it.
+     - **Consent:** a Test spends one short request on the trader's account,
+       so it follows only something the trader did in OpenAlgo to use that
+       engine: a sign-in OpenAlgo ran that ended signed in; an API key saved
+       for the engine; "Check again" at the terminal sign-in step of an engine
+       last seen missing or signed out (`POST /engines/refresh` with
+       `{signed_in: kind}`);
+       or Set up pressed (`POST /engines/<kind>/set-up`, **One press of Set
+       up** below). An engine discovery merely finds signed
+       in waits for one of these: loading, refreshing or re-reading the page
+       makes no request. The install and sign-in steps say that the check
+       follows and uses one short request, whenever `tests_after_sign_in` is
+       true, and the row says what Set up starts and spends before the press.
+     - **Without an OpenAlgo API key** no Test can run, so no request is made
+       and neither step promises one. `test_refusal` names the missing key and
+       where to generate it, and the row shows it.
+     - **One press of Set up** (`engines/set_up.py`) takes one step, the
+       snapshot's `set_up_step`, for an engine that answers chats:
+       - `install`: no program was found, no path is saved, and OpenAlgo's
+         own copy may be installed by Set up (`Release.set_up_installs`, off
+         unless the release says so: OpenCode today). A heavy download leaves
+         it off and keeps its own Install button. The press first looks for
+         the program again and downloads nothing when it is there by now. Once
+         the download is over it checks again, and only when that check finds
+         the program signed in does it keep the request for the Test. An
+         install that failed or that a restart cut off leaves no request, so
+         no page load starts a Test later. A look before the download that
+         does not end in `confinement.REFRESH_WAIT_S` downloads nothing, and
+         `own_copy` is `failed` with that reason. When it is the check after
+         the download that ends late, the announced request is kept, and the
+         clock starts it or withdraws it by what that check finds. The card's
+         own Install (`POST /engines/<kind>/install`) downloads at once,
+         without the look, and no Test follows it.
+       - `sign_in`: signed out, with a sign-in OpenAlgo may start and none
+         running, on a check that began after the last sign-in ended
+         (`discovery.checked_since`): the listing still reads signed out until
+         then. The Test follows it as any sign-in from OpenAlgo.
+       - `test`: signed in, no Test running or asked for, and never sent one or
+         the last did not finish. Not where that one asks for another model
+         (`test_note`), which only the trader chooses.
+       - null, and the press only opens the row: ready, failed, needing an
+         update, a vendor's install, a terminal sign-in, an engine the
+         trader switched off, which only Test turns on again, or one whose
+         check still runs (`checking`).
+
+       The press sends the step its row put into words and whether it said that
+       a Test follows (`{step, test}`). The server takes the step only while it
+       is still the next one, and lets no Test follow that was not announced, so
+       a page left open starts no download, sign-in or Test it did not announce.
+       This holds for Set up only: the card's Sign in and Check again send
+       nothing about the Test, and the server alone decides whether one follows.
+       At the install step `tests_after_sign_in` is true only where Set up asks
+       for the Test: never sent one, or the last did not finish.
+       `checking` is true while one of these checks runs, and the row says what
+       it looks for. `test_paid_with` names what the Test spends: an account, an
+       API key, free models, or `either` where OpenAlgo cannot tell which
+       sign-in the model uses. The engine's name opens and closes the card and
+       takes no step. The button of an open card reads Close and only closes it:
+       there the card's own buttons (Install, Sign in, Test) take the step. No
+       sign-in follows an install by itself. Two presses at once start one step, and
+       both pages show it. The step is worked out from what discovery found and
+       what is saved, and is kept nowhere: after a closed page, a failed step or
+       a restart, the same button is at the step still to do.
+     - **Once:** each of these keeps one request per engine in `ag_setting`
+       (`database/agent_engine_tests_db.py`, no migration). It is marked spent
+       by a compare-and-set before the Test starts, so a repeated callback, a
+       second tick or a restart starts no second one, and any manual Test
+       begun after the trader's act answers it too, even before the clock saw
+       that act. However the Test ended (failed, inconclusive, timed
+       out, or cut off by OpenAlgo stopping), it is not run again by itself.
+       Signing in or pressing Set up again allows one more. A request refused before anything was
+       sent (a full disk, both engine slots busy) is handed back and tried on
+       the next tick. Refused again, it ends: `last_test` keeps the reason with
+       `refused` true, the row shows it with the next step, and Set up or Test
+       starts another.
+     - **Dropped** by signing out in OpenAlgo, by removing the key, when the
+       check that followed it found the engine missing, outdated or not known
+       to be signed in, or an hour after it was asked for. Never kept for an
+       engine that already passed
+       with this program or is kept off (`cannot_confine`). An engine found
+       signed out just before its Test sends nothing.
+     - **Not after an upgrade:** an install from before this has no requests,
+       so no engine is tested because OpenAlgo was updated.
+     - **At once:** the end of a discovery check or a sign-in wakes the agent
+       clock (`clock_bell.ring_from_any_thread`) instead of waiting for its
+       next tick.
+     - **Passing turns the engine on** for chats, as every Test does (below).
+       A failure switches it off with `cannot_confine`, and one Inbox
+       line is left for a Test that did not pass. The audit row carries
+       `after_sign_in: true`.
+     - **While it waits or runs** the card reads "Checking safety" and a chat
+       on the engine is told that the check is running.
+   - **On once passed.** `record_confined` writes `enabled` true with
+     `confined`, for every engine and whoever started the Test, so an engine
+     signed in and passed is in the model picker at once. A failed Test or a
+     breach writes it false, and the next pass true again. Signing out takes the
+     engine out of the picker (`EngineModels`) while its state is kept. No page
+     has a switch: an engine is only used where it is picked, and one that is
+     signed out leaves the picker. OpenCode answers on its free models without
+     a sign-in, so it never does.
+     `PUT /engines/<kind> {enabled}` stays for older clients; an engine one of
+     them turns off reads "Off. Run its safety test to use it again" and is on
+     again once it passes. A default, bot or routine model never changes with
+     any of this.
+     - **A switch-off sent while a Test runs wins.** Each one is counted before
+       it is saved (`agent_engines_db.switch_offs`), as a trip is, and a Test
+       that passes compares the count before and after it saves: the program is
+       saved as `confined` and the engine stays off. One sent before a first
+       Test starts drops its request.
+     - **Off is not the same as never set up.** An engine that is off with a
+       model row or a conversation that ran on it was on once
+       (`agent_engines_db.was_on`), and one that is off and passed was kept off
+       (`engine_chat.switched_off`, `switched_off` in the snapshot). Bots,
+       routines and the default may still point at it, so nothing but a Test
+       the trader starts turns it on: no sign-in, key, Check again, Set up,
+       program update or upgrade tests it, and its card says that what is set
+       to it runs again once it passes. Saving another program path clears the
+       result of the Test, so an engine that was off with no model row and no
+       chat reads as never set up from then on.
+     - **Installs from before this** may hold an engine that passed while its
+       switch was off. The first start turns on, once, only those that were
+       never on, which have neither and whose switch was not used after their
+       Test: a pass writes `confined_at` and `updated_at` at once, the switch
+       only `updated_at`. A pass in 2.0.4.4 left the switch alone, so one
+       tested again after it was switched off, then left without models and
+       chats, cannot be told from one that was never on, and is turned on too
+       (`engine_chat.turn_on_passed_engines`
+       from `agent_db.init_db`, marked by the `engines_on_once_passed`
+       setting), and adds each one's default model's row in the same
+       transaction. An engine the trader switched off stays off, one that was on
+       stays on with its models, and one that has not passed is left as it was.
+       The start spends no request: the setting keeps which engines it turned
+       on, and when one's program changed since its Test, the clock leaves it
+       alone until the trader chats on it or tests it, and covers it like any
+       other from then on. SQLite gives a deleted highest row's id out again,
+       so a last model picked whose row was deleted is forgotten in the same
+       transaction, and the rows added start 1000 above the highest id: a
+       browser remembers the id it picked last, and a new chat with no default
+       would follow it to the new row.
+   - **A saved kind this release does not know**, from a newer release or
+     another branch, is skipped wherever saved engine rows are read
+     (`spec.known_engines`). Its rows stay as they are for the release that
+     knows it.
+   - **The Test button** is on the card of every engine this server
+     can run, whatever its state. When
+     the Test cannot run, the button is disabled and `test_refusal` says why.
+     `testing` is true during any Test, so no second one starts. `last_test`
+     is `{result, message, at, automatic, version, refused}` of the last one, whoever
+     started it, kept across restarts. A manual Test is never limited by the
+     automatic ones.
 
 **Answering ACP permission requests.** The default is reject, chosen by kind,
 never by position, or `cancelled` when no reject option exists. Bridge tools are pre-allowed in the
@@ -1929,6 +2337,16 @@ any other `permission_denied` is still one.
 
 - **Tool names.** The bridge prefix is stripped, so `ToolTimeline` shows
   `get_quote` whichever engine ran it.
+- **A call's cards.** The bridge never sees an engine's call id, so the
+  `viz`, `ui` and `media` frames of a call, and whether its request was
+  declined, are found by the tool and its arguments as the tool takes them
+  (`BridgeSession.call_key`): names the tool's input schema does not declare
+  are left out on both sides, for every engine. agy 1.5.30 and 1.5.31 add
+  `toolSummary` to the `args` and `rawInput` of every call they report and
+  call the tool without it; the tool step still shows it. Two calls that read
+  the same are taken oldest first. Frames no reported call took are dropped
+  when the turn's bridge closes, with a warning that names their tools and
+  never their arguments.
 - **Usage frames.** `billing` is `"engine"` and `cost_usd` is null. Claude
   reports `total_cost_usd` even on a subscription, and a dollar figure there
   would mislead.
@@ -2702,7 +3120,7 @@ SQL CHECKs (`database/agent_db.py:95-103`).
 | Table | Column | Notes |
 | --- | --- | --- |
 | `ag_engine` | `kind` PK | one of the 20 spec kinds |
-| | `enabled` bool | default false |
+| | `enabled` bool | default false; true once the Test passes |
 | | `cli_path` text null | an override; validated by a version probe when saved |
 | | `command_json` JSON null | Custom ACP only: the argv, split without a shell; an argument that looks like a key is refused, because argv is logged |
 | | `confinement` text | `untested`, `confined` or `cannot_confine` |
@@ -2736,7 +3154,7 @@ Changes to existing data:
     (`blueprints/agent.py:605`); only `engine_chat.add_engine_model` on a
     confined engine creates one, with `model_name = "<kind>/<model or
     default>"`: a pick in the chat's model menu, and the default row the
-    trader's switch-on or Test adds to an engine with no row.
+    trader's Test or sign-in adds to an engine with no row.
   - `resolve_model` re-checks `ag_engine.enabled` and the fingerprint at turn
     time; the chat route re-checks the switch, the Test, `cannot_confine`,
     the program and the fingerprint (`engine_chat.turn_refusal`).
@@ -2764,8 +3182,9 @@ are module constants, as today (`blueprints/agent.py:80-102`).
 | Route | Purpose |
 | --- | --- |
 | `GET /engines` | snapshots plus `refreshing`; never waits on a probe |
-| `POST /engines/refresh` | start the single-flight refresh; 202 |
-| `PUT /engines/<kind>` | `{enabled?, cli_path?, command?}`, one at a time; enabling needs installed, signed in (or not reported) and `confined` for the current fingerprint; switching on an engine with no model row adds its `<kind>/default` row, once, and so does the Test button while it is on (never the Test after an update) |
+| `POST /engines/refresh` | `{signed_in?}`; start the single-flight refresh; 202. `signed_in` names a missing or signed-out engine the trader just installed or signed in to, whose first Test then follows |
+| `POST /engines/<kind>/set-up` | `{step: install|sign_in|test, test: bool}`, the `set_up_step` and `tests_after_sign_in` the row showed; takes the step while it is still the next one, else changes nothing, and lets no Test follow when `test` is false; 202 with the snapshot, 400 without either, 409 for a sign-in that cannot start |
+| `PUT /engines/<kind>` | `{enabled?, cli_path?, command?}`, one at a time; enabling needs installed, signed in (or not reported) and `confined` for the current fingerprint; no page sends `enabled`, which older clients do; switching on an engine with no model row adds its `<kind>/default` row, once, and so does a passing Test the trader or their sign-in started (never the Test after an update) |
 | `POST /engines/<kind>/models` | `{model}` (null for the engine's default); 201 with the row as `GET /models` lists it; 409 for a model that already has a row, so `{model: null}` is a 409 once the switch-on added the default row; 400 for an engine that is off or not `confined`. The chat's model menu adds through `POST /model-catalog/pick`, which calls the same function and answers with the existing row on that 409 |
 | `POST /engines/<kind>/test` | the confinement Test; 200 `{result: pass|inconclusive|fail, message}` |
 | `POST /engines/<kind>/sign-in` | specs with a started login: `{force?}` -> `{flow_id, verification_url, user_code?, expires_at}` |
@@ -2845,8 +3264,8 @@ either.
     | `not_installed` | copyable vendor command; "Check again" |
     | `signed_out` | the server-correct command, or "Sign in" with `DeviceCodeCard` for a started login |
     | `untested` | Test; the result sentence |
-    | `cannot_confine` | "OpenAlgo cannot yet keep <title>'s own file and shell tools switched off, so it cannot be turned on for chats." and the reason; no Enable |
-    | `ready` | version, path, Test again and Enable; its models are picked in the chat's model menu |
+    | `cannot_confine` | "OpenAlgo cannot yet keep <title>'s own file and shell tools switched off, so it answers no chat." and the reason |
+    | `ready` | Test again; version, path, models, Sign in again and Sign out under Details; its models are picked in the chat's model menu |
 
   - The copy says "on the machine running OpenAlgo" wherever a command is
     shown, and that the engine keeps its own history in its CLI.
@@ -2856,7 +3275,29 @@ either.
     provider from `config.toml` runs, and marks its default. Claude Code has
     no such command and Grok Build's `grok models` names only its default, so
     the spec's `ModelList.listed` is shown, labelled as OpenAlgo's list that
-    the signed-in account may not fully offer. A signed-out, unknown, outdated
+    the signed-in account may not fully offer. An ACP engine whose models are
+    in its sessions (Antigravity) is started as for a turn, in a working folder
+    checked for project markers as a turn's is, its home held and prepared as
+    a turn's until its session opens, and asked `initialize` and
+    `session/new` with no MCP server; the `model` select of the session's
+    `configOptions`, flat or in groups, is its list by each option's name, its
+    current value the default. Where the engine names a thinking level option
+    (`AcpLaunch.effort_option`), the session is switched to each other model
+    while time is left, and the levels it then offers are kept with each model
+    (`EngineModel.levels`); a program that exits during that survey keeps the
+    models already read. The session is closed when the engine offers
+    `session/close`, the program is stopped, and the spec's `forget_session`
+    hook removes what the engine kept of that session (Antigravity: that
+    session's `<id>.db`, `-wal` and `-shm` by their exact names, nothing else,
+    never through a link). No prompt is ever sent. A turn comes first: the listing holds the
+    engine's home only while no turn holds or waits for it, and a turn that
+    wants it stops the listing's program (`hold_home(gives_way=...)`); the
+    listing then shows the list it had, or a sentence. Its list is kept until
+    the program or its version changes, its sign-in files change (the spec's
+    `sign_in_stamp` hook: each file's modification time and size, never its
+    contents, so a sign-in as another account from a terminal lists again), or
+    a forced refresh (sign-in, sign-out, Check again); a signed-out status
+    drops it and the last list. A signed-out, unknown, outdated
     or failed listing shows a sentence, never an empty list. The answer is kept 30 minutes per engine
     and asked afresh on any forced refresh; the M3 picker group reuses it.
   - No plan usage meters for now. When they come, they are asked of the CLI
@@ -2885,7 +3326,7 @@ either.
   - `ModelPicker` groups engine rows under "Engines" with "runs on Claude
     Code", and disables rows from another engine inside a pinned conversation,
     with the reason as a tooltip.
-  - The `/trading` `AgentPanel` is the built-in bot, and its picker is
+  - The `/charts` `AgentPanel` is the built-in bot, and its picker is
     `/agent`'s, engine rows included (`docs/design/60-agent-trading-default-agent`).
     While the default cannot answer (none, or an engine that is signed out),
     the panel shows the setup sentence `/agent` shows instead of a box to ask in.
@@ -3337,9 +3778,7 @@ filled in, with its confinement verdict beside it; and these cases:
     disables an engine row the route would refuse (preview off, chats that
     come later, kept off after a breach, switched off, not checked yet, not
     available, not installed, outdated or signed out), with the route's own
-    sentence. The panel offers "Use for chats (preview)" only for an engine
-    whose chats this release serves, and always for one that is on, so it
-    can be turned off from any state. An engine row's Edit offers only the
+    sentence. An engine row's Edit offers only the
     name, the switch and the reasoning effort.
     `frontend/src/lib/agent/engines.ts` keeps its own `CHAT_ENGINES` and
     those sentences, so a change to either in `services/agent/engines/chat.py`

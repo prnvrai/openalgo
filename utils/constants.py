@@ -3,6 +3,9 @@ Constants used throughout the application.
 Reference: https://docs.openalgo.in/api-documentation/v1/order-constants
 """
 
+#: What the market data server answers to an API key that it does not know.
+INVALID_API_KEY = "Invalid API key"
+
 # Exchange Types
 EXCHANGE_NSE = "NSE"  # NSE Equity
 EXCHANGE_NFO = "NFO"  # NSE Futures & Options
@@ -27,7 +30,7 @@ CRYPTO_EXCHANGES: set[str] = {EXCHANGE_CRYPTO}
 # Set of broker names that map to crypto exchanges.
 # Used to select the correct download cutoff timezone (UTC vs IST).
 # Add new crypto brokers here — the smart download logic picks this up automatically.
-CRYPTO_BROKERS: set[str] = {"deltaexchange"}
+CRYPTO_BROKERS: set[str] = {"coindcx", "deltaexchange"}
 
 # Instrument type for crypto perpetual futures (used in symbol DB queries).
 INSTRUMENT_PERPFUT: str = "PERPFUT"

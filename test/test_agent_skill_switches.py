@@ -4,7 +4,7 @@ Every skill costs tokens on every message while it is on, so none is on until
 the trader turns it on for a bot, the built-in bot included. These tests pin
 what a run of each model kind is offered with none, one and two skills on, that
 an off skill is named and pointed at rather than a dead end, that a skill can
-bring its own toolkits but never the order tools, and that the /trading chart
+bring its own toolkits but never the order tools, and that the /charts chart
 panel follows the built-in bot's switches.
 """
 
@@ -440,6 +440,54 @@ class TestLearnedSkillSwitch:
         assert (stored.body, stored.enabled) == ("- y", False)
         assert "Saved the skill trade-plan. It starts off" in reply
         assert "turn it on in your Skills settings" in reply
+
+    @pytest.mark.parametrize(
+        ("name", "description"),
+        [
+            ("trade-plans", "Use for any new trade"),
+            ("tradeplan", "Use for any new trade"),
+            ("entry-checklist", "use when  planning a trade."),
+        ],
+    )
+    def test_a_skill_made_again_under_a_near_name_or_its_description_stays_off(
+        self, name: str, description: str
+    ) -> None:
+        kit = self.off_then_deleted()
+
+        reply = kit.skill_manage("create", name=name, description=description, body="- y")
+
+        (stored,) = learned()
+        assert (stored.name, stored.enabled) == (name, False)
+        assert f"Saved the skill {name}. It starts off" in reply
+
+    def test_a_name_that_differs_by_more_than_a_plural_s_starts_on(self) -> None:
+        from services.agent import memory
+
+        kit = self.kit()
+        kit.skill_manage(
+            "create", name="option-class", description="Use for option classes", body="- x"
+        )
+        agent_db.set_learned_skill_enabled(USER, memory.BUILTIN_BOT, "option-class", False)
+        kit.skill_manage("delete", name="option-class")
+
+        reply = kit.skill_manage(
+            "create", name="option-cla", description="Use for call ladders", body="- y"
+        )
+
+        (stored,) = learned()
+        assert (stored.name, stored.enabled) == ("option-cla", True)
+        assert "starts off" not in reply
+
+    def test_another_skill_the_bot_makes_after_deleting_an_off_one_starts_on(self) -> None:
+        kit = self.off_then_deleted()
+
+        reply = kit.skill_manage(
+            "create", name="exit-rules", description="Use when closing a position", body="- y"
+        )
+
+        (stored,) = learned()
+        assert stored.enabled is True
+        assert "starts off" not in reply
 
     def test_after_the_traders_own_delete_a_skill_made_again_starts_on(self) -> None:
         from services.agent import learned_skills, memory

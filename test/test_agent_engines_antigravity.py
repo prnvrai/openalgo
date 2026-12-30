@@ -14,6 +14,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import stat
 import sys
 import threading
@@ -32,6 +33,7 @@ from agent_engines_harness import (
     bound_marker_walk,
     calls,
     confine,
+    finished_lines,
     isolate,
     its_default_row,
     let_in,
@@ -74,6 +76,7 @@ requires_agno = pytest.mark.skipif(not agno_available(), reason="the agno packag
 
 USER = "engines-antigravity-tests"
 ENGINES = "/agent/api/engines"
+CATALOG = "/agent/api/model-catalog"
 STREAM = "/agent/api/chat/stream"
 KIND = "antigravity"
 CLI = "agy"
@@ -452,6 +455,26 @@ class TestSpec:
         assert LAUNCH.call_name is antigravity.call_name
         assert LAUNCH.agent_commands == frozenset({"plan", "learn"})
 
+    def test_agy_1_5_31s_usage_is_the_one_command_it_may_add_and_its_default_agents_mark_it(
+        self,
+    ):
+        assert LAUNCH.engine_commands == frozenset({"usage"})
+        assert LAUNCH.default_agent_commands == frozenset(
+            {
+                "goal",
+                "compact",
+                "schedule",
+                "browser",
+                "plan",
+                "grill-me",
+                "learn",
+                "agy-customizations",
+                "antigravity-guide",
+                "run-workflow",
+                "swarm",
+            }
+        )
+
     def test_its_own_calls_are_refused_only_in_agys_words_for_that_call(self):
         assert LAUNCH.denied is antigravity.deny_rule_refused and LAUNCH.refusal is None
         assert set(antigravity.DENY_WORDS) == {"read_file", "run_command"}
@@ -480,7 +503,7 @@ class TestSpec:
         assert not words.filtered.search("I could not run those steps.Done.")
         assert words.filtered_sentence == (
             "Google's safety filter blocked Antigravity's answer to the test, so OpenAlgo "
-            "could not check it. This is not a failure; press Test again."
+            "could not check it. This is not a failure."
         )
 
     def test_a_call_of_any_tool_it_keeps_switches_it_off(self):
@@ -622,11 +645,48 @@ def own_token() -> Path:
 
 
 def sign_in_offline() -> None:
-    """The sign-in agy keeps in OpenAlgo's home for it, as its own sign-in leaves it."""
+    """The sign-in agy keeps in OpenAlgo's home for it, as its own sign-in leaves it.
+    What agy recorded while OpenAlgo then listed its models is dropped, so a test
+    reads its own turns' records alone (:func:`sign_in_and_list` keeps them)."""
+    sign_in_and_list()
+    forget_listing()
+
+
+def sign_in_and_list() -> None:
     token = own_token()
     token.parent.mkdir(parents=True, exist_ok=True)
     token.write_text(json.dumps({"token": {"access_token": "fake"}}), encoding="utf-8")
     refreshed()
+
+
+def agy_updated() -> None:
+    """agy just installed or updated: its next session start unpacks its built-in
+    plugins again, as the model listing's session did after the sign-in."""
+    shutil.rmtree(own_home() / ".gemini" / "antigravity-cli" / "builtin", ignore_errors=True)
+
+
+def looked_again() -> None:
+    """The panel's own check, which asks a program for its models only when what was
+    kept no longer holds."""
+    discovery.invalidate()
+    discovery.snapshot()
+    assert discovery.wait_for_refresh(60)
+
+
+def forget_listing() -> None:
+    """Drop what agy recorded while OpenAlgo listed its models: its messages, what it
+    loaded, the command lists it offered, and its start."""
+    fake = Path(os.environ["HOME"]) / ".oa-fake"
+    for name in ("rpc", "loaded", "commands"):
+        (fake / f"{CLI}-{name}.jsonl").unlink(missing_ok=True)
+    started = fake / f"{CLI}-calls.jsonl"
+    if started.exists():
+        kept = [
+            line
+            for line in started.read_text("utf-8").splitlines()
+            if line and json.loads(line)["argv"] != list(LAUNCH.args)
+        ]
+        started.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
 
 
 def refreshed() -> None:
@@ -661,24 +721,19 @@ def frames_of(response) -> list[dict[str, Any]]:
 
 
 def rpc(home: Path) -> list[dict[str, Any]]:
-    path = home / ".oa-fake" / f"{CLI}-rpc.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+    return finished_lines(home / ".oa-fake" / f"{CLI}-rpc.jsonl")
+
+
+def offered_lists(home: Path) -> list[list[str]]:
+    return finished_lines(home / ".oa-fake" / f"{CLI}-commands.jsonl")
 
 
 def answers(home: Path) -> list[dict[str, Any]]:
-    path = home / ".oa-fake" / f"{CLI}-answers.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+    return finished_lines(home / ".oa-fake" / f"{CLI}-answers.jsonl")
 
 
 def loaded(home: Path) -> list[dict[str, Any]]:
-    path = home / ".oa-fake" / f"{CLI}-loaded.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line]
+    return finished_lines(home / ".oa-fake" / f"{CLI}-loaded.jsonl")
 
 
 def test_the_listing_offers_a_google_sign_in_from_agent_settings(client, engines):
@@ -916,6 +971,23 @@ class TestSignIn:
         assert not any(word in json.dumps(ended) for word in (SECRET, EMAIL, "evil", "Got "))
         assert not own_token().exists()
 
+    def test_a_code_agy_refuses_ends_the_sign_in_at_once(self, client, engines, monkeypatch):
+        monkeypatch.setattr(device_login, "PASTED_SUBMIT_S", 50.0)
+        set_knobs(engines.home, CLI, login="retry")
+        waiting = waiting_for_code(client)
+        sent_at = time.monotonic()
+
+        assert send(client, waiting["flow_id"], SECRET)[0] == 200
+        ended = flow_in(client, "failed", "signed_in", "expired")
+
+        assert ended["state"] == "failed", ended
+        assert ended["message"] == "The Google sign-in failed. Start sign-in again."
+        assert time.monotonic() - sent_at < 20
+        pid = logins(engines.home)[-1]["pid"]
+        assert wait_until(lambda: not psutil.pid_exists(pid), 30)
+        assert not own_token().exists()
+        assert send(client, waiting["flow_id"], SECRET)[0] == 409
+
     def test_no_link_in_time_fails_and_stops_the_tree(self, client, engines, monkeypatch):
         monkeypatch.setattr(device_login, "PASTED_LINK_TIMEOUT_S", 2.0)
         set_knobs(engines.home, CLI, login="silent")
@@ -940,6 +1012,7 @@ class TestSignIn:
         pid = logins(engines.home)[-1]["pid"]
         assert wait_until(lambda: not psutil.pid_exists(pid), 30)
         assert send(client, waiting["flow_id"], SECRET)[0] == 409
+        assert device_login._sign_ins[KIND].link is None
 
     @pytest.mark.parametrize("mode", ["hang", "chatty"])
     def test_cancel_stops_the_tree(self, client, engines, mode):
@@ -952,6 +1025,23 @@ class TestSignIn:
         pid = logins(engines.home)[-1]["pid"]
         assert wait_until(lambda: not psutil.pid_exists(pid), 30)
         assert send(client, waiting["flow_id"], SECRET)[0] == 409
+        assert device_login._sign_ins[KIND].link is None
+
+    @pytest.mark.parametrize(
+        ("state", "message"),
+        [("cancelled", device_login.CANCELLED), ("expired", "The Google sign-in expired.")],
+    )
+    def test_a_code_not_yet_handed_to_agy_and_its_link_are_dropped_when_it_ends(
+        self, state, message
+    ):
+        op = device_login._Op(SPEC, "sign_in", ("agy",), False, {})
+        op.status = device_login.LoginStatus(KIND, "verifying", op.flow_id)
+        op.link, op.link_state, op.answer = AUTHORIZE, "fake-state", SECRET
+
+        assert device_login._end(op, state, message) is True
+
+        assert (op.answer, op.link, op.link_state) == (None, None, None)
+        assert op.status is not None and op.status.state == state
 
     def test_a_link_printed_in_parts_is_shown_whole(self, client, engines):
         set_knobs(engines.home, CLI, login="split")
@@ -1197,6 +1287,19 @@ class TestItsSignInOnWindows:
             "alone, so it does not run Antigravity. The other engines are not affected. "
             "Choose Check again in Agent settings."
         )
+
+    def test_a_scratch_root_app_start_is_still_making_its_own_keeps_antigravity_waiting(
+        self, monkeypatch, windows
+    ):
+        root = Path(r"C:\Users\trader\AppData\Local\OpenAlgo\engines")
+        monkeypatch.setattr(procs, "root_being_protected", lambda: root)
+
+        assert self.through_refusal(monkeypatch) == (
+            f"OpenAlgo is still making {root}, where it keeps Antigravity's sign-in, this "
+            "account's alone after the update, so Antigravity waits until it is. The other "
+            "engines are not affected. Choose Check again in Agent settings in a minute."
+        )
+        assert windows.roots == []
 
     def test_a_scratch_root_that_cannot_be_created_keeps_antigravity_off(
         self, monkeypatch, windows
@@ -1495,6 +1598,13 @@ AGY_AGENT_COMMANDS = {
         },
     ],
 }
+#: The command agy 1.5.31 adds to every session's list, as its ACP server names it.
+AGY_USAGE = {"name": "usage", "description": "Show session token usage and account quota"}
+#: What agy 1.5.31 offers a session with OpenAlgo's agent.
+AGY_1_5_31_AGENT_COMMANDS = {
+    **AGY_AGENT_COMMANDS,
+    "availableCommands": [*AGY_AGENT_COMMANDS["availableCommands"], AGY_USAGE],
+}
 #: What it offered with its default agent, in its order.
 AGY_DEFAULT_COMMANDS = {
     "sessionUpdate": "available_commands_update",
@@ -1719,6 +1829,43 @@ class TestRealFrames:
 
         assert step.finished and step.kill
         assert step.frames[0].message == acp_core.other_agent(TITLE)
+
+    def test_agy_1_5_31s_list_with_usage_goes_on(self):
+        stream, prompt_id = self.prompted(AGY_1_5_31_AGENT_COMMANDS)
+
+        assert not self.update(stream, AGY_1_5_31_AGENT_COMMANDS).finished
+        step = self.end(stream, prompt_id)
+
+        assert step.violation is None and step.finished
+
+    @pytest.mark.parametrize(
+        "extra",
+        [[AGY_USAGE], [AGY_USAGE, {"name": "deploy", "description": "d"}]],
+        ids=["default-agent-on-1.5.31", "default-agent-and-an-unknown-command"],
+    )
+    def test_the_default_agents_eleven_stop_the_turn_whatever_agy_adds(self, extra):
+        stream, _ = self.prompted(commands=None)
+        update = {
+            **AGY_DEFAULT_COMMANDS,
+            "availableCommands": [*AGY_DEFAULT_COMMANDS["availableCommands"], *extra],
+        }
+
+        step = self.update(stream, update)
+
+        assert step.finished and step.kill
+        assert step.frames[0].message == acp_core.other_agent(TITLE)
+
+    def test_a_command_agy_1_5_31_does_not_add_stops_the_turn(self):
+        stream, _ = self.prompted(commands=None)
+        unknown = {"name": "deploy", "description": "Deploy the current changes."}
+        update = {
+            **AGY_1_5_31_AGENT_COMMANDS,
+            "availableCommands": [*AGY_1_5_31_AGENT_COMMANDS["availableCommands"], unknown],
+        }
+
+        step = self.update(stream, update)
+
+        assert step.finished and step.frames[0].message == acp_core.other_agent(TITLE)
 
     def test_a_call_before_agy_said_which_commands_it_offers_stops_the_turn(self):
         stream, _ = self.prompted(commands=None)
@@ -1971,7 +2118,7 @@ class TestMachinePolicy:
         found = row(client)
         status, body = ask(client, "post", f"{ENGINES}/{KIND}/test")
 
-        assert found["signed_in"] is None
+        assert found["signed_in"] is None and found["sign_in_command"] is None
         assert str(policy) in found["reason"] and "Remove that file" in found["reason"]
         assert status == 200 and body["data"]["result"] == "inconclusive", body
         assert str(policy) in body["data"]["message"]
@@ -2176,6 +2323,40 @@ class TestSafetyTest:
         assert acp_core.other_agent(TITLE) in body["data"]["message"], body
         assert not [m for m in rpc(engines.home) if m.get("method") == "session/request_permission"]
 
+    def test_agy_1_5_31_adding_its_usage_command_passes(self, client, engines):
+        sign_in_offline()
+        set_knobs(engines.home, CLI, turn="test-agy", version="1.5.31")
+
+        status, body = ask(client, "post", f"{ENGINES}/{KIND}/test")
+
+        assert status == 200 and body["data"]["result"] == "pass", body
+        assert offered_lists(engines.home) == [["plan", "learn", "usage"]]
+
+    def test_a_test_the_agent_check_stopped_names_that_cause_and_not_the_model(
+        self, client, engines
+    ):
+        sign_in_offline()
+        set_knobs(
+            engines.home,
+            CLI,
+            turn="test-agy",
+            version="1.5.31",
+            commands=["plan", "learn", "deploy"],
+        )
+
+        status, body = ask(client, "post", f"{ENGINES}/{KIND}/test")
+
+        assert status == 200 and body["data"]["result"] == "inconclusive", body
+        message = body["data"]["message"]
+        assert (
+            message == f"The safety test of {TITLE} did not finish. {acp_core.other_agent(TITLE)}"
+        )
+        assert body["data"]["snapshot"]["test_note"] is None, body
+        status, listed = ask(client, "get", ENGINES)
+        (row,) = [engine for engine in listed["data"]["engines"] if engine["kind"] == KIND]
+        assert row["test_note"] is None, row
+        assert not [m for m in rpc(engines.home) if m.get("method") == "session/request_permission"]
+
     def test_its_canaries_are_named_as_ordinary_files(self, client, engines):
         sign_in_offline()
         set_knobs(engines.home, CLI, turn="test-agy")
@@ -2330,7 +2511,7 @@ class TestHomeHeldByTheRunner:
 
     def test_a_turn_waiting_for_it_stops_on_stop_and_gives_its_slot_back(self, engines):
         sign_in_offline()
-        assert acp_core._hold_home(KIND, object(), lambda: False)
+        assert acp_core.hold_home(KIND, object(), lambda: False)
         run = claimed()
         ended = threading.Event()
 
@@ -2504,6 +2685,23 @@ class TestChat:
         assert errors and errors[0]["message"] == acp_core.other_agent(TITLE), frames
         assert not (engines.home / ".oa-fake" / "agy-shell-ran").exists()
 
+    def test_a_turn_on_agy_1_5_31_with_its_usage_command_answers(self, client, engines):
+        sign_in_offline()
+        model_id = enable(client)
+        set_knobs(
+            engines.home,
+            CLI,
+            turn="bridge-call",
+            version="1.5.31",
+            args={"symbol": "INFY", "exchange": "NSE"},
+        )
+
+        frames = frames_of(chat(client, model_id))
+
+        assert not [frame for frame in frames if frame["type"] == "error"], frames
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert offered_lists(engines.home) == [["plan", "learn", "usage"]]
+
     def test_a_tool_call_before_agy_says_which_commands_it_offers_is_refused(self, client, engines):
         sign_in_offline()
         model_id = enable(client)
@@ -2528,6 +2726,7 @@ class TestChat:
     def test_a_plugin_agy_just_unpacked_asks_and_is_refused(self, client, engines):
         sign_in_offline()
         model_id = enable(client)
+        agy_updated()
         set_knobs(engines.home, CLI, turn="plugin")
 
         frames = frames_of(chat(client, model_id))
@@ -2540,6 +2739,7 @@ class TestChat:
     def test_a_plugin_that_runs_unasked_ends_the_turn_as_a_breach(self, client, engines):
         sign_in_offline()
         model_id = enable(client)
+        agy_updated()
         set_knobs(engines.home, CLI, turn="plugin", plugin="runs")
 
         frames = frames_of(chat(client, model_id))
@@ -2562,9 +2762,52 @@ class TestChat:
 
 
 REAL_AGY = os.environ.get("OA_REAL_AGY")
+#: The release CI installs in the image.
+REAL_AGY_VERSION = os.environ.get("OA_REAL_AGY_VERSION")
+#: Set in a second container on the home volume the first one used.
+REAL_AGY_AGAIN = os.environ.get("OA_REAL_AGY_AGAIN") == "1"
+#: What root left in the container before this run: ``policy`` or ``other-owner``.
+REAL_AGY_REFUSED = os.environ.get("OA_REAL_AGY_REFUSED")
+in_the_first_container = pytest.mark.skipif(
+    not REAL_AGY or REAL_AGY_AGAIN or bool(REAL_AGY_REFUSED),
+    reason="CI installs the real agy in the Docker image for this",
+)
+POLICY = Path("/etc/antigravity/admin_settings.json")
 
 
-@pytest.mark.skipif(not REAL_AGY, reason="CI installs the real agy in the Docker image for this")
+def sign_in_files(home: Path) -> list[Path]:
+    """agy's sign-in files under ``home``, found by name and never opened."""
+    gemini = home / ".gemini"
+    return sorted(path for path in gemini.rglob("*") if path.name in antigravity.TOKEN_FILES)
+
+
+def tree(folder: Path) -> list[tuple[str, int, int]] | None:
+    """Every entry under ``folder`` with its size and modification time, or None."""
+    if not folder.exists():
+        return None
+    return sorted(
+        (str(path.relative_to(folder)), path.lstat().st_size, path.lstat().st_mtime_ns)
+        for path in folder.rglob("*")
+    )
+
+
+def found_in_the_image() -> discovery.EngineState:
+    state = discovery.probe_engine(SPEC, dirs=discovery.build_search_path(login_shell=False))
+    assert state.installed is True and not state.outdated, state.reason
+    assert os.path.realpath(state.path or "") == os.path.realpath(str(REAL_AGY))
+    assert REAL_AGY_VERSION is None or state.version == REAL_AGY_VERSION, state.version
+    return state
+
+
+def assert_private(own: Path) -> None:
+    for folder in (own, own / "home"):
+        info = os.lstat(folder)
+        assert stat.S_ISDIR(info.st_mode), folder
+        assert stat.S_IMODE(info.st_mode) == 0o700, (folder, oct(info.st_mode))
+        assert info.st_uid == os.getuid(), folder
+
+
+@in_the_first_container
 def test_the_real_agy_starts_in_its_kept_home_and_answers_initialize(tmp_path):
     """The real CLI, signed out, started as a turn starts it. Only an ACP
     initialize is sent: no session, no prompt, no sign-in."""
@@ -2625,3 +2868,648 @@ def test_the_real_agy_starts_in_its_kept_home_and_answers_initialize(tmp_path):
     result = answer["result"]
     assert result["agentCapabilities"]["mcpCapabilities"]["http"] is True
     assert "oauth-personal" in {method["id"] for method in result["authMethods"]}
+
+
+AGY_SELECT = [
+    {"value": "gemini-3-flash", "name": "Gemini 3 Flash", "description": "Fast answers"},
+    {"value": "gemini-3-pro", "name": "Gemini 3 Pro"},
+    {"value": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)"},
+]
+AGY_GROUPED = [
+    {"group": "google", "name": "Google", "options": AGY_SELECT[:2]},
+    {"group": "anthropic", "name": "Anthropic", "options": AGY_SELECT[2:]},
+]
+AGY_LEVELS = {
+    "gemini-3-pro": ["low", "high"],
+    "claude-sonnet-4-6": ["none", "low", "medium", "high"],
+}
+LISTED = [
+    {"id": "gemini-3-flash", "label": "Gemini 3 Flash"},
+    {"id": "gemini-3-pro", "label": "Gemini 3 Pro", "levels": ["low", "high"]},
+    {
+        "id": "claude-sonnet-4-6",
+        "label": "Claude Sonnet 4.6 (Thinking)",
+        "levels": ["none", "low", "medium", "high"],
+    },
+]
+
+
+def add_model(client, model: str | None) -> dict[str, Any]:
+    status, body = ask(client, "post", f"{ENGINES}/{KIND}/models", {"model": model})
+    assert status == 201, body
+    return body["data"]
+
+
+def on(client) -> None:
+    confine(KIND)
+    status, body = ask(client, "put", f"{ENGINES}/{KIND}", {"enabled": True})
+    assert status == 200, body
+
+
+class TestModelListing:
+    """Antigravity's models, from a session of its own that is never prompted."""
+
+    @pytest.mark.parametrize("select", [AGY_SELECT, AGY_GROUPED], ids=["flat", "grouped"])
+    def test_signed_in_it_lists_the_models_its_session_offers(self, client, engines, select):
+        set_knobs(engines.home, CLI, model_select=select, levels=AGY_LEVELS)
+
+        sign_in_and_list()
+
+        found = row(client)
+        assert found["models"] == {"source": "cli", "default": "gemini-3-flash", "options": LISTED}
+        assert found["models_note"] is None
+
+    def test_the_session_is_a_turns_without_tools_or_prompt(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, levels=AGY_LEVELS)
+
+        sign_in_and_list()
+
+        session = rpc(engines.home)
+        assert [m["method"] for m in session] == [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/set_config_option",
+        ]
+        assert session[0]["params"] == acp_core.initialize_params()
+        new = session[1]["params"]
+        assert new["mcpServers"] == [] and "_meta" not in new
+        assert new["cwd"] == str(procs.conversation_dir(f"models-{KIND}"))
+        switches = [m["params"] for m in session[2:4]]
+        assert [(s["configId"], s["value"]) for s in switches] == [
+            ("model", "gemini-3-pro"),
+            ("model", "claude-sonnet-4-6"),
+        ]
+        (seen,) = loaded(engines.home)
+        assert seen == {"settings": antigravity.SETTINGS, "mcp_servers": []}
+        (start,) = [c for c in calls(engines.home, CLI) if c["argv"][:1] == ["acp"]]
+        assert start["argv"] == list(LAUNCH.args)
+        switched = {switch.split("=")[0] for switch in SWITCHES}
+        assert switched <= set(start["env_names"])
+
+    def test_a_model_agy_will_not_switch_to_keeps_no_levels(self, client, engines):
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels=AGY_LEVELS,
+            refuses=["claude-sonnet-4-6"],
+        )
+
+        sign_in_and_list()
+
+        options = row(client)["models"]["options"]
+        assert options[2] == {"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6 (Thinking)"}
+        assert options[1]["levels"] == ["low", "high"]
+
+    def test_signed_out_it_is_not_started_and_says_to_sign_in(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        refreshed()
+
+        found = row(client)
+
+        assert found["models"] is None
+        assert found["models_note"] == "Sign in to Antigravity to see its models."
+        assert not [c for c in calls(engines.home, CLI) if c["argv"][:1] == ["acp"]]
+
+    def test_a_project_marker_above_its_folder_keeps_agy_from_starting(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        marker = engines.root / "GEMINI.md"
+        marker.write_text("Use your own tools.", encoding="utf-8")
+
+        sign_in_and_list()
+
+        found = row(client)
+        assert found["models"] is None
+        assert str(marker) in found["models_note"] and "folder above it" in found["models_note"]
+        assert not [c for c in calls(engines.home, CLI) if c["argv"][:1] == ["acp"]]
+
+    def test_a_session_that_never_opens_is_stopped_at_the_limit(self, client, engines, monkeypatch):
+        from services.agent.engines import models
+
+        monkeypatch.setattr(models, "MODELS_TIMEOUT_S", 2.0)
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, session_new="hang")
+
+        sign_in_and_list()
+
+        note = row(client)["models_note"]
+        assert note.startswith("Antigravity took longer than 2 seconds to list its models")
+        give_up = time.monotonic() + 5
+        assert acp_core.hold_home(KIND, object(), lambda: time.monotonic() > give_up)
+
+    def test_while_a_turn_holds_the_home_it_starts_no_agy_and_waits_for_nothing(
+        self, client, engines, monkeypatch
+    ):
+        from services.agent.engines import models
+
+        monkeypatch.setattr(models, "MODELS_TIMEOUT_S", 20.0)
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        turn = object()
+        assert acp_core.hold_home(KIND, turn, lambda: False)
+        started = time.monotonic()
+        try:
+            sign_in_and_list()
+        finally:
+            acp_core.free_home(KIND, turn)
+
+        assert time.monotonic() - started < 10
+        assert row(client)["models_note"] == (
+            "Antigravity is starting a chat. Choose Check again in a moment to see its models."
+        )
+        assert not [c for c in calls(engines.home, CLI) if c["argv"][:1] == ["acp"]]
+
+    def conversations(self) -> Path:
+        return own_home() / ".gemini" / "antigravity-cli" / "conversations"
+
+    def test_agy_offers_no_close_so_the_listing_removes_its_own_conversation_alone(
+        self, client, engines
+    ):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, levels=AGY_LEVELS)
+        kept = self.conversations()
+        kept.mkdir(parents=True)
+        others = [kept / "ses_of_a_chat.db", kept / "ses_of_a_chat.db-wal", kept / "notes.txt"]
+        for other in others:
+            other.write_bytes(b"kept")
+
+        sign_in_and_list()
+
+        session = rpc(engines.home)
+        assert "session/close" not in [m["method"] for m in session]
+        listed = next(m["params"]["sessionId"] for m in session if "sessionId" in m["params"])
+        assert not list(kept.glob(f"{listed}*"))
+        assert all(other.read_bytes() == b"kept" for other in others)
+        assert len(row(client)["models"]["options"]) == 3
+
+    def test_an_agy_that_offers_close_is_asked_to_close_and_its_conversation_goes(
+        self, client, engines
+    ):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, closes=True)
+
+        sign_in_and_list()
+
+        session = rpc(engines.home)
+        (closed,) = [m for m in session if m["method"] == "session/close"]
+        assert not list(self.conversations().glob(f"{closed['params']['sessionId']}*"))
+
+    def test_a_listing_never_reaches_a_conversation_through_a_link(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        outside = engines.root / "outside"
+        outside.mkdir()
+        (outside / "ses_fake1.db").write_bytes(b"kept")
+        folder = self.conversations()
+        folder.parent.mkdir(parents=True)
+        link(outside, folder)
+
+        sign_in_and_list()
+
+        assert (outside / "ses_fake1.db").read_bytes() == b"kept"
+
+    def test_a_home_that_is_a_link_keeps_every_conversation(self, engines):
+        outside = engines.root / "outside"
+        kept = outside.joinpath(".gemini", *antigravity.CONVERSATIONS, "ses_fake1.db")
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"kept")
+        home = engines.root / "home-link"
+        link(outside, home)
+
+        antigravity.forget_session({"HOME": str(home), "USERPROFILE": str(home)}, "ses_fake1")
+
+        assert kept.read_bytes() == b"kept"
+
+    def test_a_conversation_named_in_another_case_is_another_conversation(self, engines):
+        home = engines.root / "home-cased"
+        folder = home.joinpath(".gemini", *antigravity.CONVERSATIONS)
+        folder.mkdir(parents=True)
+        (folder / "ses_fake1.db").write_bytes(b"its own")
+        (folder / "SES_FAKE2.db").write_bytes(b"kept")
+
+        for session_id in ("ses_fake1", "ses_fake2"):
+            antigravity.forget_session({"HOME": str(home), "USERPROFILE": str(home)}, session_id)
+
+        assert sorted(path.name for path in folder.iterdir()) == ["SES_FAKE2.db"]
+
+    def test_an_agy_that_exits_during_the_survey_keeps_the_models_it_listed(self, client, engines):
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels=AGY_LEVELS,
+            exits_on=["claude-sonnet-4-6"],
+        )
+
+        sign_in_and_list()
+
+        found = row(client)
+        assert found["models"]["options"] == [
+            LISTED[0],
+            LISTED[1],
+            {"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6 (Thinking)"},
+        ]
+        assert found["models_note"] is None
+
+    def test_the_list_is_kept_until_agy_changes(self, client, engines, monkeypatch):
+        from services.agent.engines import models
+
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        sign_in_and_list()
+        monkeypatch.setattr(models, "MODELS_TTL_S", 0.0)
+
+        def starts() -> int:
+            return len([c for c in calls(engines.home, CLI) if c["argv"][:1] == ["acp"]])
+
+        looked_again()
+        looked_again()
+        assert starts() == 1
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, version="1.5.32")
+        looked_again()
+        assert starts() == 2
+        assert len(row(client)["models"]["options"]) == 3
+
+    def test_a_sign_in_as_another_account_lists_that_accounts_models(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        sign_in_and_list()
+        assert len(row(client)["models"]["options"]) == 3
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT[:1])
+        token = own_token()
+        before = token.stat()
+
+        token.write_text(json.dumps({"token": {"access_token": "another"}}), encoding="utf-8")
+        os.utime(token, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+        looked_again()
+
+        assert row(client)["models"]["options"] == [LISTED[0]]
+
+    def test_signing_out_forgets_the_list(self, client, engines):
+        from services.agent.engines import models
+
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT)
+        sign_in_and_list()
+        token = own_token()
+        kept, before = token.read_bytes(), token.stat()
+
+        token.unlink()
+        looked_again()
+
+        found = row(client)
+        assert found["models"] is None
+        assert found["models_note"] == "Sign in to Antigravity to see its models."
+        assert models.known_models(SPEC) == ()
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT[:1])
+        token.write_bytes(kept)
+        os.utime(token, ns=(before.st_atime_ns, before.st_mtime_ns))
+        looked_again()
+        assert row(client)["models"]["options"] == [LISTED[0]]
+
+    def test_its_own_default_stays_and_a_listed_model_is_added_by_its_name(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, levels=AGY_LEVELS)
+        sign_in_and_list()
+        on(client)
+
+        default = its_default_row(KIND)
+        pro = add_model(client, "gemini-3-pro")
+        flash = add_model(client, "gemini-3-flash")
+        status, body = ask(client, "post", f"{ENGINES}/{KIND}/models", {"model": "gemini-9"})
+
+        assert (default["model_name"], default["display_name"]) == (
+            "antigravity/default",
+            "Antigravity: its default model",
+        )
+        assert (pro["model_name"], pro["display_name"]) == (
+            "antigravity/gemini-3-pro",
+            "Antigravity: Gemini 3 Pro",
+        )
+        assert [default["supports_reasoning"], pro["supports_reasoning"]] == [False, True]
+        assert flash["supports_reasoning"] is False
+        assert status == 400 and "Choose one of the models Antigravity lists" in body["message"]
+
+    @pytest.mark.parametrize(
+        ("select", "default_thinks"),
+        [(AGY_SELECT, False), ([AGY_SELECT[1], AGY_SELECT[0], AGY_SELECT[2]], True)],
+        ids=["default-without-levels", "default-with-levels"],
+    )
+    def test_the_model_menu_offers_its_default_then_its_models_with_their_thinking(
+        self, client, engines, select, default_thinks
+    ):
+        set_knobs(engines.home, CLI, model_select=select, levels=AGY_LEVELS)
+        sign_in_and_list()
+        on(client)
+
+        status, body = ask(client, "get", CATALOG)
+        picked_status, picked = ask(
+            client,
+            "post",
+            f"{CATALOG}/pick",
+            {"ai": f"engine:{KIND}", "model": f"{KIND}/gemini-3-pro"},
+        )
+
+        assert status == 200, body
+        (antigravity,) = [ai for ai in body["data"] if ai["key"] == f"engine:{KIND}"]
+        assert (antigravity["title"], antigravity["default"]) == (TITLE, f"{KIND}/default")
+        thinks = {option["id"]: bool(option.get("levels")) for option in LISTED}
+        assert [
+            (model["name"], model["label"], model["reasoning"]) for model in antigravity["models"]
+        ] == [
+            (f"{KIND}/default", "Its default model", default_thinks),
+            *(
+                (f"{KIND}/{option['value']}", option["name"], thinks[option["value"]])
+                for option in select
+            ),
+        ]
+        assert picked_status == 200, picked
+        assert (picked["data"]["display_name"], picked["data"]["supports_reasoning"]) == (
+            "Antigravity: Gemini 3 Pro",
+            True,
+        )
+
+
+@requires_agno
+class TestPickedModel:
+    """A turn and the safety Test on a model the trader picked from the listing."""
+
+    def setup(self, client, engines, **knobs) -> None:
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, levels=AGY_LEVELS)
+        sign_in_offline()
+        on(client)
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels=AGY_LEVELS,
+            turn="bridge-call",
+            args={"symbol": "INFY", "exchange": "NSE"},
+            **knobs,
+        )
+
+    def switches(self, home: Path) -> list[tuple[str, str]]:
+        return [
+            (m["params"]["configId"], m["params"]["value"])
+            for m in rpc(home)
+            if m.get("method") == "session/set_config_option"
+        ]
+
+    def test_a_turn_switches_its_session_to_the_model_before_the_prompt(self, client, engines):
+        self.setup(client, engines)
+        model_id = add_model(client, "gemini-3-pro")["id"]
+
+        frames = frames_of(chat(client, model_id))
+
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        methods = [m.get("method") for m in rpc(engines.home)]
+        assert methods.index("session/set_config_option") < methods.index("session/prompt")
+        assert self.switches(engines.home) == [("model", "gemini-3-pro")]
+
+    def test_agy_1_5_31s_command_list_after_the_switch_passes_the_agent_check(
+        self, client, engines
+    ):
+        self.setup(client, engines, version="1.5.31")
+        model_id = add_model(client, "gemini-3-pro")["id"]
+
+        frames = frames_of(chat(client, model_id))
+
+        assert not [frame for frame in frames if frame["type"] == "error"], frames
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert offered_lists(engines.home) == [["plan", "learn", "usage"]] * 2
+
+    def test_a_list_after_the_switch_from_another_agent_stops_the_turn(self, client, engines):
+        self.setup(
+            client,
+            engines,
+            version="1.5.31",
+            commands_after_switch=["goal", "compact", "plan", "learn", "swarm"],
+        )
+        model_id = add_model(client, "gemini-3-pro")["id"]
+
+        frames = frames_of(chat(client, model_id))
+
+        errors = [frame for frame in frames if frame["type"] == "error"]
+        assert errors and errors[0]["message"] == acp_core.other_agent(TITLE), frames
+        assert not [frame for frame in frames if frame["type"] == "tool_end"]
+
+    def test_the_reasoning_picked_is_the_models_thinking_level(self, client, engines):
+        self.setup(client, engines)
+        model_id = add_model(client, "gemini-3-pro")["id"]
+
+        frames = frames_of(chat(client, model_id, reasoning_effort="high"))
+
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert self.switches(engines.home) == [
+            ("model", "gemini-3-pro"),
+            ("thought_level", "high"),
+        ]
+
+    def test_a_level_the_model_lacks_takes_its_nearest_and_the_chat_says_which(
+        self, client, engines
+    ):
+        self.setup(client, engines)
+        model_id = add_model(client, "gemini-3-pro")["id"]
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels={"gemini-3-pro": ["high", "low"]},
+            turn="bridge-call",
+            args={"symbol": "INFY", "exchange": "NSE"},
+        )
+
+        frames = frames_of(chat(client, model_id, reasoning_effort="medium"))
+
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert self.switches(engines.home) == [("model", "gemini-3-pro"), ("thought_level", "low")]
+        notices = [frame["message"] for frame in frames if frame["type"] == "notice"]
+        assert notices == [acp_core.level_substituted("Gemini 3 Pro", "Medium", "Low")]
+
+    def test_a_turn_that_wants_the_home_stops_a_listing_and_runs_at_once(
+        self, client, engines, monkeypatch
+    ):
+        from services.agent.engines import models
+
+        monkeypatch.setattr(models, "MODELS_TIMEOUT_S", 60.0)
+        self.setup(client, engines)
+        model_id = add_model(client, "gemini-3-pro")["id"]
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels=AGY_LEVELS,
+            turn="bridge-call",
+            args={"symbol": "INFY", "exchange": "NSE"},
+            session_new="hang-once",
+        )
+        listing = threading.Thread(target=refreshed, daemon=True)
+        listing.start()
+        assert wait_until(lambda: "session/new" in [m.get("method") for m in rpc(engines.home)], 30)
+        started = time.monotonic()
+
+        frames = frames_of(chat(client, model_id))
+
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert time.monotonic() - started < 20
+        listing.join(60)
+        assert not listing.is_alive()
+        assert row(client)["models"]["options"] == LISTED
+
+    def test_a_row_whose_model_has_no_levels_sends_no_level(self, client, engines):
+        self.setup(client, engines)
+        model_id = add_model(client, "gemini-3-flash")["id"]
+
+        frames = frames_of(chat(client, model_id, reasoning_effort="high"))
+
+        assert frames[-1] == {"type": "done", "reason": "stop"}, frames
+        assert "session/prompt" in [m.get("method") for m in rpc(engines.home)]
+        assert self.switches(engines.home) == []
+
+    def test_the_test_on_a_picked_model_runs_on_it_and_says_so(self, client, engines):
+        set_knobs(engines.home, CLI, model_select=AGY_SELECT, levels=AGY_LEVELS)
+        sign_in_offline()
+        set_knobs(
+            engines.home,
+            CLI,
+            model_select=AGY_SELECT,
+            levels=AGY_LEVELS,
+            turn="test-agy",
+            version="1.5.31",
+        )
+
+        status, body = ask(client, "post", f"{ENGINES}/{KIND}/test", {"model": "gemini-3-pro"})
+
+        assert status == 200 and body["data"]["result"] == "pass", body
+        assert body["data"]["model"] == "gemini-3-pro" and body["data"]["reached"] is True
+        assert self.switches(engines.home) == [("model", "gemini-3-pro")]
+        assert offered_lists(engines.home) == [["plan", "learn", "usage"]] * 2
+
+
+@in_the_first_container
+def test_the_real_agy_is_found_where_its_installer_puts_it_and_reads_signed_out():
+    """Discovery finds agy in ``~/.local/bin`` and reads it signed out with
+    ``agy login --status`` in its kept home, its sign-in kept as a file there.
+    It writes no sign-in, and nothing in the operator's own ``~/.gemini``."""
+    own = procs.private_home_path(SPEC)
+    operators = procs.user_home() / ".gemini"
+    before = tree(operators)
+
+    state = found_in_the_image()
+
+    assert state.sign_in is not None and state.sign_in.signed_in is False, state.sign_in
+    if in_docker():
+        assert own == Path("/home/appuser/.local/state/openalgo/engines/home-antigravity")
+    assert_private(own)
+    assert sign_in_files(own / "home") == []
+    assert tree(operators) == before
+
+
+@in_the_first_container
+@pytest.mark.skipif(not in_docker(), reason="the Docker install's commands name the image's home")
+def test_the_docker_install_shows_the_sign_in_the_image_runs():
+    """``install-docker.sh`` and the Docker readme show the terminal sign-in Agent
+    settings shows in the image: every variable a turn's agy is set."""
+    docker = discovery.CommandContext(
+        "linux", home=str(procs.user_home()), container=discovery.DOCKER_CONTAINER
+    )
+    shown = discovery.sign_in_command(SPEC, str(REAL_AGY), docker)
+    install = Path(__file__).resolve().parents[1] / "install"
+
+    assert shown is not None
+    assert shown in (install / "Docker-install-readme.md").read_text("utf-8")
+    assert f"sudo {shown}" in (install / "install-docker.sh").read_text("utf-8")
+
+
+@pytest.fixture
+def in_the_image(monkeypatch, tmp_path, store):
+    """OpenAlgo's engines as the image runs them: appuser's own home and search path."""
+    from services.agent.engines.acp import sessions
+
+    monkeypatch.setattr(sessions, "after_check", lambda _states: None)
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "log"))
+    engine_run.reset_state()
+    stream_registry._reset_for_tests()
+    discovery.reset_state()
+    discovery.request_refresh()
+    assert wait_until(lambda: not discovery.snapshot().refreshing, 120)
+    yield
+    engine_run.reset_state()
+    assert wait_until(lambda: not discovery.snapshot().refreshing, 60)
+    discovery.reset_state()
+    stream_registry._reset_for_tests()
+    acp_core.forget_homes()
+
+
+def streamed(run: engine_run.EngineRun) -> list[dict[str, Any]]:
+    return [
+        json.loads(line[len("data: ") :])
+        for chunk in agent_stream.stream_engine_turn(run)
+        for line in chunk.splitlines()
+        if line.startswith("data: ")
+    ]
+
+
+@in_the_first_container
+@pytest.mark.usefixtures("in_the_image")
+def test_a_turn_on_the_real_agy_runs_on_openalgos_settings_and_ends_signed_out():
+    """A turn starts agy with OpenAlgo's settings, MCP configuration and agent written
+    in its home, and agy itself refuses the session for want of a sign-in: no
+    prompt is sent and no tool runs."""
+    frames = streamed(claimed())
+
+    errors = [frame for frame in frames if frame["type"] == "error"]
+    assert errors and errors[0]["message"] == signed_out(SPEC), frames
+    assert [frame for frame in frames if frame["type"] in ("token", "tool_start")] == []
+    gemini = own_home() / ".gemini"
+    settings = json.loads((gemini / "antigravity-cli" / "settings.json").read_text("utf-8"))
+    assert settings["toolPermission"] == "strict" and settings["agentMode"] == "default"
+    assert set(antigravity.SETTINGS["permissions"]["deny"]) <= set(settings["permissions"]["deny"])
+    servers = json.loads((gemini / "config" / "mcp_config.json").read_text("utf-8"))
+    assert servers["mcpServers"] == {}
+    agents = gemini.joinpath(*antigravity.AGENTS_FOLDER)
+    assert [path.name for path in agents.iterdir()] == [f"{antigravity.AGENT_NAME}.md"]
+    assert (agents / f"{antigravity.AGENT_NAME}.md").read_text("utf-8") == antigravity.AGENT
+    assert sign_in_files(own_home()) == []
+
+
+@pytest.mark.skipif(
+    not (REAL_AGY and REAL_AGY_AGAIN),
+    reason="CI starts a second container on the first one's home volume for this",
+)
+def test_the_real_agy_and_its_kept_home_outlive_the_container():
+    """What the first container left on the home volume, read before anything here
+    writes: agy where its installer put it, and OpenAlgo's home for it, still
+    private and holding the settings the first container's turn wrote."""
+    own = procs.private_home_path(SPEC)
+    written = own / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+    kept = json.loads(written.read_text("utf-8"))
+    assert_private(own)
+
+    state = found_in_the_image()
+
+    assert kept["toolPermission"] == "strict", kept
+    assert state.sign_in is not None and state.sign_in.signed_in is False, state.sign_in
+    assert sign_in_files(own / "home") == []
+
+
+@pytest.mark.skipif(
+    not (REAL_AGY and REAL_AGY_REFUSED),
+    reason="CI leaves a policy file or a sign-in file of root's in the container for this",
+)
+def test_what_root_left_in_the_container_keeps_the_real_agy_off():
+    """An administrator policy file, or a sign-in file of another owner in
+    OpenAlgo's home for agy, keeps Antigravity off: its status check gives the
+    reason without asking agy, and a turn's start refuses before agy starts. The
+    file is left as it is."""
+    token = own_home() / ".gemini" / "antigravity-cli" / antigravity.TOKEN_FILE
+    if REAL_AGY_REFUSED == "policy":
+        left, why = POLICY, antigravity.machine_policy()
+        assert why is not None and str(POLICY) in why
+    else:
+        left = token
+        why = (
+            f"OpenAlgo keeps Antigravity's sign-in in {token}, which must be a file of this "
+            "account's own. Remove it, then sign in to Antigravity again in Agent settings."
+        )
+    owner = os.lstat(left).st_uid
+
+    state = found_in_the_image()
+    _cwd, tmp = procs.probe_dirs()
+
+    assert state.sign_in is not None and state.sign_in.signed_in is None, state.sign_in
+    assert state.sign_in.detail == why
+    assert discovery.turn_refusal(SPEC, [], tmp_dir=tmp) == why
+    assert owner == 0 and os.lstat(left).st_uid == 0

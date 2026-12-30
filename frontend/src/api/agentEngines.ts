@@ -11,7 +11,7 @@
  * | Call                 | Route                                   | Body              | `data`               |
  * | -------------------- | --------------------------------------- | ----------------- | -------------------- |
  * | getEngines           | GET    /agent/api/engines               |                   | EnginesListing       |
- * | refreshEngines       | POST   /agent/api/engines/refresh (202) | `{}`              | `{refreshing: true}` |
+ * | refreshEngines       | POST   /agent/api/engines/refresh (202) | `{signed_in?}`    | `{refreshing: true}` |
  * | updateEngine         | PUT    /agent/api/engines/<kind>        | `{cli_path}`      | EngineSnapshot       |
  * | setEngineEnabled     | PUT    /agent/api/engines/<kind>        | `{enabled}`       | EngineSnapshot       |
  * | addEngineModel (201) | POST   /agent/api/engines/<kind>/models | `{model}`         | AgentModel           |
@@ -20,12 +20,12 @@
  * | cancelEngineSignIn   | DELETE /agent/api/engines/<kind>/sign-in |                  | EngineSignInFlow     |
  * | sendEngineSignInCode | POST   /agent/api/engines/<kind>/sign-in/code | `{flow_id, code}` | EngineSignInFlow |
  * | signOutEngine        | POST   /agent/api/engines/<kind>/sign-out | `{}`            | EngineSnapshot       |
+ * | setUpEngine (202)    | POST   /agent/api/engines/<kind>/set-up | `{step, test}`    | EngineSnapshot       |
  * | testEngine           | POST   /agent/api/engines/<kind>/test   | `{model?}`        | EngineTestOutcome    |
  *
- * `setEngineEnabled` and `addEngineModel` answer `{status, data, message}`;
- * the page shows that `message`. A PUT carries `enabled` or `cli_path`, never
- * both. Turning an engine on is refused (400) unless it passed the safety test
- * for the program installed now; turning one off is always accepted.
+ * `addEngineModel` answers `{status, data, message}`; the page shows that
+ * `message`. An engine is on for chats once it passes the safety test for the
+ * program installed now, so nothing here turns one on or off.
  *
  * `testEngine` is the safety test: it starts the engine's program once with a
  * fixed short prompt, on the account that program is signed in to, and can
@@ -147,6 +147,24 @@ export interface EngineModelList {
   options: EngineModel[]
 }
 
+/**
+ * What one press of Set up does: download OpenAlgo's own copy, whose safety test follows by
+ * itself, start the sign-in OpenAlgo may start, or run the safety test.
+ */
+export type EngineSetUpStep = 'install' | 'sign_in' | 'test'
+
+const SET_UP_STEPS: ReadonlySet<unknown> = new Set<EngineSetUpStep>(['install', 'sign_in', 'test'])
+
+/** What pays for the one request of a safety test; `either` when that cannot be told. */
+export type EngineTestPayer = 'free' | 'account' | 'api_key' | 'either'
+
+const TEST_PAYERS: ReadonlySet<unknown> = new Set<EngineTestPayer>([
+  'free',
+  'account',
+  'api_key',
+  'either',
+])
+
 /** One engine as discovery last saw it. */
 export interface EngineSnapshot {
   kind: EngineKind
@@ -191,8 +209,31 @@ export interface EngineSnapshot {
    * does not say.
    */
   retesting: boolean
-  /** How the last safety test OpenAlgo ran by itself after an update ended, or null. */
-  last_retest: EngineRetest | null
+  /** True while a safety test of the engine runs, whoever started it. */
+  testing: boolean
+  /** True while a safety test the trader's sign-in asked for waits to start by itself. */
+  test_waiting: boolean
+  /** How the last safety test ended, whoever started it; null when none is kept. */
+  last_test: EngineLastTest | null
+  /** Why the safety test cannot run now, as a sentence; null when it can. */
+  test_refusal: string | null
+  /** Installing the engine or signing it in from OpenAlgo now is followed by its safety test,
+   * by itself. */
+  tests_after_sign_in: boolean
+  /** What pays for a safety test run now, on the model it runs on unless another is chosen. */
+  test_paid_with: EngineTestPayer
+  /**
+   * What pressing Set up on the engine's row does now; null when it only opens the row. The
+   * row says it, and what it spends, before the press.
+   */
+  set_up_step: EngineSetUpStep | null
+  /** True while a sign-in OpenAlgo started waits for the trader. */
+  signing_in: boolean
+  /**
+   * True while a check runs that says what comes next: before OpenAlgo downloads the engine,
+   * once it has, or after a sign-in it started.
+   */
+  checking: boolean
   /**
    * Why the engine cannot be confined: the sentence saved with
    * `cannot_confine` by a failed safety test or a reply that was stopped.
@@ -220,6 +261,14 @@ export interface EngineSnapshot {
   reason: string | null
   /** The vendor's install command, complete and copyable, or null when there is none. */
   install_command: string | null
+  /**
+   * The copy OpenAlgo can install for its own use from the release it pins,
+   * used only while the machine has no copy of its own; null when it offers
+   * none for this machine.
+   */
+  own_copy: EngineOwnCopy | null
+  /** The API keys the trader may save for the engine in OpenAlgo; empty for one that takes none. */
+  keys: EngineKeyState[]
   sign_in_kind: EngineSignInKind
   /** The account the CLI signs in to, as sentences name it ("ChatGPT", "Google"); null when the server does not say. */
   sign_in_account: string | null
@@ -276,19 +325,70 @@ export interface EngineSnapshot {
    * one ran on the engine's own default and its sign-in did not answer; or null.
    */
   test_note: string | null
+  /**
+   * What OpenAlgo's check of the engine's own command sandbox showed for the
+   * program installed now, as one sentence; null before a check of it (Codex only).
+   */
+  command_sandbox: EngineCommandSandbox | null
   /** Unix seconds of the last probe; null before the first one finishes. */
   checked_at: number | null
-  /** Turned on for chats (`ag_engine.enabled`); false when the engine has no row. */
+  /** On for chats (`ag_engine.enabled`), which passing the safety test turns on. */
   enabled: boolean
+  /**
+   * It was on or passed its safety test, and was then turned off. It answers no chat,
+   * and OpenAlgo starts no test of it, until the trader tests it.
+   */
+  switched_off: boolean
 }
 
-/** A safety test OpenAlgo ran by itself after the engine's program changed. */
-export interface EngineRetest {
+/** The last check of an engine's own command sandbox on this computer. */
+export interface EngineCommandSandbox {
+  /** The check command wrote in its folder and not outside it. */
+  held: boolean
+  /** The trader's sentence about it, shown as is. */
+  message: string
+}
+
+/** The copy of an engine OpenAlgo installs for its own use. */
+export interface EngineOwnCopy {
+  /** `absent`, `installing`, `failed` or `installed` (its program matches the pin). */
+  state: 'absent' | 'installing' | 'failed' | 'installed'
+  /** The pinned release. */
+  version: string
+  /** The download's size in bytes. */
+  bytes: number
+  /** Bytes downloaded so far while it installs. */
+  done: number
+  /** Why the last install failed, for the trader; null otherwise. */
+  reason: string | null
+}
+
+/** An API key the trader may save for an engine, described and never shown. */
+export interface EngineKeyState {
+  /** The variable the engine reads it from, such as `OPENCODE_API_KEY`. */
+  env: string
+  /** The provider it signs in to, by name. */
+  provider: string
+  saved: boolean
+  /** Whether the saved key opens on this install; null when none is saved. */
+  readable: boolean | null
+  /** Its last four characters and a short hash; null when none is saved or it does not open. */
+  fingerprint: string | null
+}
+
+/** How an engine's last safety test ended. */
+export interface EngineLastTest {
   result: EngineTestResult
   /** The trader's sentence about it, shown as is. */
   message: string
   /** Unix seconds it ended. */
   at: number
+  /** OpenAlgo started it by itself, after a sign-in or an update. */
+  automatic: boolean
+  /** The program's version it ran on, or null when it is not known. */
+  version: string | null
+  /** It could not start, so it sent nothing; `message` is why. */
+  refused: boolean
 }
 
 export interface EnginesListing {
@@ -368,11 +468,57 @@ function engineUrl(kind: EngineKind, suffix = ''): string {
   return `${ENGINES_BASE}/${encodeURIComponent(kind)}${suffix}`
 }
 
-function readRetest(retest: unknown): EngineRetest | null {
-  if (typeof retest !== 'object' || retest === null) return null
-  const { result, message, at } = retest as Partial<Record<keyof EngineRetest, unknown>>
+function readOwnCopy(value: unknown): EngineOwnCopy | null {
+  if (typeof value !== 'object' || value === null) return null
+  const copy = value as Record<string, unknown>
+  const state = copy.state
+  if (
+    (state !== 'absent' && state !== 'installing' && state !== 'failed' && state !== 'installed') ||
+    typeof copy.version !== 'string' ||
+    typeof copy.bytes !== 'number'
+  ) {
+    return null
+  }
+  return {
+    state,
+    version: copy.version,
+    bytes: copy.bytes,
+    done: typeof copy.done === 'number' ? copy.done : 0,
+    reason: typeof copy.reason === 'string' && copy.reason.trim() ? copy.reason : null,
+  }
+}
+
+function readKeys(value: unknown): EngineKeyState[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry): EngineKeyState[] => {
+    if (typeof entry !== 'object' || entry === null) return []
+    const key = entry as Record<string, unknown>
+    if (typeof key.env !== 'string' || typeof key.provider !== 'string') return []
+    return [
+      {
+        env: key.env,
+        provider: key.provider,
+        saved: key.saved === true,
+        readable: typeof key.readable === 'boolean' ? key.readable : null,
+        fingerprint: typeof key.fingerprint === 'string' ? key.fingerprint : null,
+      },
+    ]
+  })
+}
+
+function readLastTest(value: unknown): EngineLastTest | null {
+  if (typeof value !== 'object' || value === null) return null
+  const last = value as Partial<Record<keyof EngineLastTest, unknown>>
+  const { message, at } = last
   if (typeof message !== 'string' || !message.trim() || typeof at !== 'number') return null
-  return { result: readTestResult(result), message, at }
+  return {
+    result: readTestResult(last.result),
+    message,
+    at,
+    automatic: last.automatic === true,
+    version: typeof last.version === 'string' && last.version ? last.version : null,
+    refused: last.refused === true,
+  }
 }
 
 function readPromptForms(value: unknown): Record<string, string> {
@@ -394,15 +540,29 @@ function readSnapshot(engine: EngineSnapshot): EngineSnapshot {
   return {
     ...engine,
     enabled: engine.enabled === true,
+    switched_off: engine.switched_off === true,
     changed_since_test: engine.changed_since_test === true,
     retesting: engine.retesting === true,
-    last_retest: readRetest(engine.last_retest),
+    testing: engine.testing === true,
+    test_waiting: engine.test_waiting === true,
+    last_test: readLastTest(engine.last_test),
+    test_refusal:
+      typeof engine.test_refusal === 'string' && engine.test_refusal.trim()
+        ? engine.test_refusal
+        : null,
+    tests_after_sign_in: engine.tests_after_sign_in === true,
+    test_paid_with: TEST_PAYERS.has(engine.test_paid_with) ? engine.test_paid_with : 'either',
+    set_up_step: SET_UP_STEPS.has(engine.set_up_step) ? engine.set_up_step : null,
+    signing_in: engine.signing_in === true,
+    checking: engine.checking === true,
     confinement_reason:
       typeof confinementReason === 'string' && confinementReason.trim() ? confinementReason : null,
     loads_personal_instructions: engine.loads_personal_instructions === true,
     tripped_by: readNames(engine.tripped_by),
     sandbox_blocked: engine.sandbox_blocked === true,
     signs_in_own_home: engine.signs_in_own_home === true,
+    own_copy: readOwnCopy(engine.own_copy),
+    keys: readKeys(engine.keys),
     sign_out_command:
       typeof engine.sign_out_command === 'string' && engine.sign_out_command.trim()
         ? engine.sign_out_command
@@ -417,7 +577,15 @@ function readSnapshot(engine: EngineSnapshot): EngineSnapshot {
     test_model: typeof engine.test_model === 'string' ? engine.test_model : null,
     test_note:
       typeof engine.test_note === 'string' && engine.test_note.trim() ? engine.test_note : null,
+    command_sandbox: readCommandSandbox(engine.command_sandbox),
   }
+}
+
+function readCommandSandbox(value: unknown): EngineCommandSandbox | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { held, message } = value as Partial<Record<keyof EngineCommandSandbox, unknown>>
+  if (typeof held !== 'boolean' || typeof message !== 'string' || !message.trim()) return null
+  return { held, message }
 }
 
 export async function getEngines(): Promise<EnginesListing> {
@@ -436,6 +604,23 @@ function readDocker(docker: unknown): EngineDocker | null {
   if (typeof docker !== 'object' || docker === null) return null
   const { container, volume } = docker as Record<string, unknown>
   return typeof container === 'string' && typeof volume === 'string' ? { container, volume } : null
+}
+
+/**
+ * The trader pressed Set up on a row that showed `step`, and with `test` that a safety test
+ * follows it. The server takes that step only while it is still the engine's next one, lets no
+ * test follow that was not shown, and answers how the engine stands.
+ */
+export async function setUpEngine(
+  kind: EngineKind,
+  step: EngineSetUpStep,
+  test: boolean
+): Promise<EngineSnapshot> {
+  const response = await webClient.post<{ data: EngineSnapshot }>(engineUrl(kind, '/set-up'), {
+    step,
+    test,
+  })
+  return readSnapshot(response.data.data)
 }
 
 function readTestResult(result: unknown): EngineTestResult {
@@ -465,8 +650,38 @@ export async function testEngine(
   }
 }
 
-export async function refreshEngines(): Promise<void> {
-  await webClient.post(`${ENGINES_BASE}/refresh`, {})
+export async function installEngine(kind: EngineKind): Promise<void> {
+  await webClient.post(`${ENGINES_BASE}/${kind}/install`, {})
+}
+
+/** Seal an API key for the engine in OpenAlgo's vault; a check of the engine follows. */
+export async function saveEngineKey(
+  kind: EngineKind,
+  env: string,
+  key: string
+): Promise<EngineKeyState[]> {
+  const response = await webClient.put<{ data: { keys: unknown } }>(
+    engineUrl(kind, `/keys/${encodeURIComponent(env)}`),
+    { key }
+  )
+  return readKeys(response.data.data?.keys)
+}
+
+/** Remove an API key saved for the engine. */
+export async function removeEngineKey(kind: EngineKind, env: string): Promise<EngineKeyState[]> {
+  const response = await webClient.delete<{ data: { keys: unknown } }>(
+    engineUrl(kind, `/keys/${encodeURIComponent(env)}`)
+  )
+  return readKeys(response.data.data?.keys)
+}
+
+/**
+ * Look for every engine again. `signedIn` names a missing or signed-out engine the trader
+ * has just installed or signed in to in a terminal: found signed in, its safety test
+ * follows by itself.
+ */
+export async function refreshEngines(signedIn?: EngineKind): Promise<void> {
+  await webClient.post(`${ENGINES_BASE}/refresh`, signedIn ? { signed_in: signedIn } : {})
 }
 
 export async function updateEngine(
@@ -479,19 +694,6 @@ export async function updateEngine(
 
 function changeFrom<T>(body: { data: T; message?: unknown }): EngineChange<T> {
   return { data: body.data, message: typeof body.message === 'string' ? body.message : '' }
-}
-
-/** Turn an engine on or off for chats. Turning one off keeps the models added for it. */
-export async function setEngineEnabled(
-  kind: EngineKind,
-  enabled: boolean
-): Promise<EngineChange<EngineSnapshot>> {
-  const response = await webClient.put<{ data: EngineSnapshot; message?: string }>(
-    engineUrl(kind),
-    { enabled }
-  )
-  const change = changeFrom(response.data)
-  return { ...change, data: readSnapshot(change.data) }
 }
 
 /**
