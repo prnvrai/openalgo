@@ -249,7 +249,7 @@ class ZerodhaWebSocket:
                 )
 
                 self.ws.run_forever(
-                    sslopt={"cert_reqs": ssl.CERT_NONE},
+                    sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                     ping_interval=self.PING_INTERVAL,
                     ping_timeout=self.PING_TIMEOUT,
                 )

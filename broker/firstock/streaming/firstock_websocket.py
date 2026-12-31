@@ -234,7 +234,7 @@ class FirstockWebSocket:
                     self.wsapp.run_forever(
                         ping_interval=self.HEART_BEAT_INTERVAL,
                         ping_timeout=10,
-                        sslopt={"cert_reqs": ssl.CERT_NONE},
+                        sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                     )
                 except Exception as e:
                     self.logger.error(f"WebSocket run_forever crashed: {e}")

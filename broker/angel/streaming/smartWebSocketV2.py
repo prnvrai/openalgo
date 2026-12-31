@@ -351,7 +351,7 @@ class SmartWebSocketV2:
                 on_pong=self._on_pong,
             )
             self.wsapp.run_forever(
-                sslopt={"cert_reqs": ssl.CERT_NONE},
+                sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                 ping_interval=self.HEART_BEAT_INTERVAL,
                 ping_payload=self.HEART_BEAT_MESSAGE,
             )

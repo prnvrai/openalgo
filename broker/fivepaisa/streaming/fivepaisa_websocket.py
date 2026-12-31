@@ -178,7 +178,7 @@ class FivePaisaWebSocket:
             # so a half-open connection is detected and closed (freeing the FD and
             # triggering reconnect) instead of blocking run_forever indefinitely.
             self.wsapp.run_forever(
-                sslopt={"cert_reqs": ssl.CERT_NONE},
+                sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                 ping_interval=self.HEART_BEAT_INTERVAL,
                 ping_timeout=self.PING_TIMEOUT,
             )

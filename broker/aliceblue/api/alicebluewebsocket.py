@@ -225,8 +225,8 @@ class AliceBlueWebSocket:
                     # Reset reconnect count on successful connection attempt
                     self.reconnect_count = 0
 
-                    # Run the WebSocket connection with proper SSL context
-                    self.ws.run_forever(sslopt={"cert_reqs": ssl.CERT_NONE})
+                    # Run the WebSocket connection with verified TLS
+                    self.ws.run_forever(sslopt={"cert_reqs": ssl.CERT_REQUIRED})
 
                     # If we're here, the connection was closed
                     if self.is_connected:

@@ -308,7 +308,8 @@ class AliceblueWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
             # Start WebSocket in background thread
             self.ws_thread = threading.Thread(
-                target=self.ws_client.run_forever, kwargs={"sslopt": {"cert_reqs": ssl.CERT_NONE}}
+                target=self.ws_client.run_forever,
+                kwargs={"sslopt": {"cert_reqs": ssl.CERT_REQUIRED}},
             )
             self.ws_thread.daemon = True
             self.ws_thread.start()

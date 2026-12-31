@@ -969,7 +969,7 @@ class FyersHSMWebSocket:
                 # feeds the data-stall watchdog's liveness clock (matches
                 # Dhan/Upstox). Without this the HSM feed had no keepalive at all.
                 self.ws.run_forever(
-                    sslopt={"cert_reqs": ssl.CERT_NONE}, ping_interval=30, ping_timeout=10
+                    sslopt={"cert_reqs": ssl.CERT_REQUIRED}, ping_interval=30, ping_timeout=10
                 )
 
             except Exception as e:

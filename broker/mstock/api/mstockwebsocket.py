@@ -419,7 +419,7 @@ class MstockWebSocket:
         while self.running and generation == self._generation:
             try:
                 app.run_forever(
-                    sslopt={"cert_reqs": ssl.CERT_NONE},
+                    sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                     ping_interval=PING_INTERVAL,
                     ping_timeout=PING_TIMEOUT,
                 )
@@ -904,7 +904,7 @@ class MstockWebSocket:
 
             ws = ws_module.create_connection(
                 self.ws_url,
-                sslopt={"cert_reqs": ssl.CERT_NONE},
+                sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                 timeout=_GTHREAD_STEP_TIMEOUT if deadline is not None else 10,
             )
 

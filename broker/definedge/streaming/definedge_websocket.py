@@ -139,7 +139,13 @@ class DefinedGeWebSocket:
             logger.error(f"Error refreshing tokens before reconnect: {e}")
 
     def connect(self, ssl_verify=True):
-        """Connect to DefinedGe WebSocket"""
+        """Connect to DefinedGe WebSocket.
+
+        ``ssl_verify`` is kept for backwards compatibility; TLS certificate
+        verification is always enforced and cannot be disabled.
+        """
+        if not ssl_verify:
+            logger.warning("Ignoring ssl_verify override; TLS verification is mandatory")
         try:
             logger.info(f"Connecting to DefinedGe WebSocket at {self.ws_url}")
 
@@ -157,7 +163,7 @@ class DefinedGeWebSocket:
             self.ws_thread = threading.Thread(
                 target=self.ws.run_forever,
                 kwargs={
-                    "sslopt": {"cert_reqs": ssl.CERT_NONE} if not ssl_verify else {},
+                    "sslopt": {"cert_reqs": ssl.CERT_REQUIRED},
                     "ping_interval": self.ping_interval,
                     "ping_timeout": self.ping_timeout,
                 },

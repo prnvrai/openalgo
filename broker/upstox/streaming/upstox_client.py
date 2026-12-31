@@ -223,7 +223,7 @@ class UpstoxWebSocketClient:
                     # websocket-client needs explicit pings to keep the connection alive,
                     # unlike the async websockets library which has internal keepalive.
                     self.ws.run_forever(
-                        sslopt={"cert_reqs": ssl.CERT_NONE},
+                        sslopt={"cert_reqs": ssl.CERT_REQUIRED},
                         ping_interval=30,
                         ping_timeout=10,
                     )
